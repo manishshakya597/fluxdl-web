@@ -17,6 +17,13 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY --chown=user:user . /app
 
+# Normalize static UI assets into /app/static cleanly even if uploaded flat at repo root
+RUN mkdir -p /app/static && \
+    for f in app.js apple-touch-icon.png flux3d.js icon-192.png icon-512.png icon.svg index.html liquid.js manifest.webmanifest styles.css sw.js; do \
+      if [ -f "/app/$f" ] && [ ! -f "/app/static/$f" ]; then mv "/app/$f" "/app/static/$f"; fi; \
+    done && \
+    chown -R user:user /app
+
 USER user
 ENV HOME=/home/user \
     PATH=/home/user/.local/bin:$PATH \
