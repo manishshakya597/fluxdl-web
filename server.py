@@ -86,7 +86,7 @@ class BulkReq(BaseModel):
     action: str
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def serve_index() -> FileResponse:
     index_path = STATIC_DIR / "index.html"
     if not index_path.exists():
@@ -106,7 +106,7 @@ def serve_sw() -> FileResponse:
     return resp
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def api_health() -> dict[str, Any]:
     ff, _ = find_ffmpeg()
     return {
@@ -262,7 +262,7 @@ def _ranged_file_response(file_path: Path, download_name: str, request: Request)
         def full_iter():
             with open(file_path, "rb") as f:
                 while True:
-                    chunk = f.read(1024 * 256)
+                    chunk = f.read(1024 * 1024)
                     if not chunk:
                         break
                     yield chunk
@@ -305,7 +305,7 @@ def _ranged_file_response(file_path: Path, download_name: str, request: Request)
         with open(file_path, "rb") as f:
             f.seek(start)
             while remaining > 0:
-                chunk = f.read(min(1024 * 256, remaining))
+                chunk = f.read(min(1024 * 1024, remaining))
                 if not chunk:
                     break
                 remaining -= len(chunk)

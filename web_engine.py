@@ -425,12 +425,12 @@ class WebTaskRunner:
             except Exception:
                 pass
 
-        if not self.item.supports_ranges or stream_total < 2 * 1024 * 1024:
+        if not self.item.supports_ranges or stream_total < 1 * 1024 * 1024:
             return [ChunkSpec(index=0, start=0, end=max(0, stream_total - 1), done=False)]
 
-        num_chunks = min(192, max(worker_count * 3, 24))
-        min_chunk = 2 * 1024 * 1024 if worker_count >= 32 else 4 * 1024 * 1024
-        max_chunk = 1024 * 1024 * 1024
+        num_chunks = min(256, max(worker_count * 3, 32))
+        min_chunk = 512 * 1024 if worker_count >= 16 else 1024 * 1024
+        max_chunk = 512 * 1024 * 1024
         chunk_size = max(min_chunk, min(max_chunk, math.ceil(stream_total / num_chunks)))
         chunks: list[ChunkSpec] = []
         pos = 0
@@ -508,11 +508,11 @@ class WebTaskRunner:
     ) -> list[ChunkSpec]:
         if self.item.threads <= 0:
             if stream_total <= 16 * 1024 * 1024:
-                worker_count = 8
-            elif stream_total <= 256 * 1024 * 1024:
                 worker_count = 16
-            else:
+            elif stream_total <= 128 * 1024 * 1024:
                 worker_count = 32
+            else:
+                worker_count = 64
         else:
             worker_count = max(1, min(64, self.item.threads))
 
@@ -931,6 +931,18 @@ class WebTaskRunner:
         url = fmt["url"]
         headers = fmt.get("http_headers") or {}
         stream_len = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+        if stream_len <= 0:
+            m_clen = re.search(r"[?&]clen=(\d+)", url)
+            if m_clen:
+                stream_len = int(m_clen.group(1))
+            else:
+                try:
+                    pr = requests.head(url, headers=headers, allow_redirects=True, timeout=8)
+                    cl = pr.headers.get("Content-Length")
+                    if cl and cl.isdigit():
+                        stream_len = int(cl)
+                except Exception:
+                    pass
 
         if stream_len > 0:
             try:
@@ -996,12 +1008,17 @@ class WebTaskRunner:
             "quiet": True,
             "no_warnings": True,
             "nocheckcertificate": True,
-            "concurrent_fragment_downloads": 8,
+            "concurrent_fragment_downloads": 24,
             "progress_hooks": [hook],
             "continuedl": True,
+            "js_runtimes": {"deno": {}, "node": {}},
         }
         if ff:
             opts["ffmpeg_location"] = str(Path(ff).parent)
+        plat_cur = self.item.platform or detect_media_platform(self.item.url)
+        if plat_cur == "youtube":
+            opts["impersonate"] = ImpersonateTarget("chrome")
+            opts["extractor_args"] = {"youtube": {"player_client": ["default,-web", "android_vr"]}}
 
         if self.item.media_type == "mp3":
             opts["format"] = "bestaudio/best"

@@ -1,5 +1,8 @@
 FROM python:3.12-slim
 
+# Provide official static Deno binary (default JS runtime for yt-dlp 2026+)
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+
 # System tools needed for yt-dlp JS challenges, muxing/MP3, and multi-socket transfers
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -13,7 +16,7 @@ RUN useradd -m -u 1000 user
 WORKDIR /app
 
 COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN pip install --no-cache-dir -U -r /app/requirements.txt
 
 COPY --chown=user:user . /app
 
