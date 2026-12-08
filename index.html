@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#05070b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FluxDL" />
+  <title>FLUXDL // 3D Cross-Platform Transfer Studio</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <canvas id="liquid-canvas" aria-hidden="true"></canvas>
+  <canvas id="flux3d-canvas" aria-hidden="true"></canvas>
+  <div class="ambient-vignette" aria-hidden="true"></div>
+  <div class="noise-grain" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <div class="brand-mark">
+          <span class="brand-dot" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M13 2L4.5 13.5H11.5L10.5 22L19.5 10.5H12.5L13 2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="brand-name">FLUXDL</span>
+          <span class="brand-tag">3D WEB STUDIO</span>
+        </div>
+        <div class="pill-status" id="engine-status-pill">
+          <span class="pulse-dot"></span>
+          <span id="engine-status-text">Multi-Socket Ready</span>
+        </div>
+      </div>
+
+      <div class="titlebar-right">
+        <button id="btn-install-pwa" class="neon-btn neon-outline compact" type="button" hidden>
+          <span class="btn-bg"></span><span class="btn-border"></span>
+          <span class="btn-content"><span>Install App</span></span>
+        </button>
+
+        <button id="btn-unit-toggle" class="neon-btn neon-ghost compact" type="button" title="Toggle Mbps vs MB/s">
+          <span class="btn-bg"></span><span class="btn-border"></span>
+          <span class="btn-content">
+            <span id="unit-label">Mbps</span>
+          </span>
+        </button>
+
+        <button id="btn-quick-theme" class="neon-btn neon-ghost neon-icon" type="button" title="3D & Theme Settings" aria-label="Theme">
+          <span class="btn-bg"></span><span class="btn-border"></span>
+          <span class="btn-content">
+            <svg class="icon" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.7"/>
+              <path d="M12 2V5M12 19V22M4.9 4.9L7.1 7.1M16.9 16.9L19.1 19.1M2 12H5M19 12H22M4.9 19.1L7.1 16.9M16.9 7.1L19.1 4.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Desktop Sidebar -->
+      <aside class="sidebar">
+        <nav class="nav-group" aria-label="Main navigation">
+          <div class="nav-indicator" id="nav-indicator" aria-hidden="true"></div>
+
+          <button class="nav-item neon-btn active" data-view="transfers" type="button">
+            <span class="btn-bg"></span>
+            <span class="btn-content">
+              <svg class="icon" viewBox="0 0 24 24" fill="none">
+                <path d="M12 3V15M12 15L7 10M12 15L17 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M4 19H20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+              <span>Transfers</span>
+              <span class="nav-badge" id="nav-count">0</span>
+            </span>
+          </button>
+
+          <button class="nav-item neon-btn" data-view="youtube" type="button">
+            <span class="btn-bg"></span>
+            <span class="btn-content">
+              <svg class="icon" viewBox="0 0 24 24" fill="none">
+                <rect x="3" y="5.5" width="18" height="13" rx="3.5" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M10.2 9.2L15.2 12L10.2 14.8V9.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+              <span>YT Video &amp; Songs</span>
+              <span class="nav-badge" id="nav-yt-count">0</span>
+            </span>
+          </button>
+
+          <button class="nav-item neon-btn" data-view="instagram" type="button">
+            <span class="btn-bg"></span>
+            <span class="btn-content">
+              <svg class="icon" viewBox="0 0 24 24" fill="none">
+                <rect x="4" y="4" width="16" height="16" rx="4.5" stroke="currentColor" stroke-width="1.7"/>
+                <circle cx="12" cy="12" r="3.4" stroke="currentColor" stroke-width="1.7"/>
+                <circle cx="16.7" cy="7.4" r="0.9" fill="currentColor"/>
+              </svg>
+              <span>Insta Video</span>
+              <span class="nav-badge" id="nav-ig-count">0</span>
+            </span>
+          </button>
+
+          <button class="nav-item neon-btn" data-view="pinterest" type="button">
+            <span class="btn-bg"></span>
+            <span class="btn-content">
+              <svg class="icon" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M10.4 17.5L11.8 11.4M11.8 11.4C11.4 10.6 11.5 9.2 12.6 8.7C13.7 8.2 14.9 9 14.8 10.4C14.7 12.1 13.4 13.4 12 13.1C11.5 13 11.2 12.6 11.4 11.9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Pin Video</span>
+              <span class="nav-badge" id="nav-pin-count">0</span>
+            </span>
+          </button>
+
+          <button class="nav-item neon-btn" data-view="telemetry" type="button">
+            <span class="btn-bg"></span>
+            <span class="btn-content">
+              <svg class="icon" viewBox="0 0 24 24" fill="none">
+                <path d="M3 14H7L10 6L14 18L17 11H21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Speed Lab</span>
+            </span>
+          </button>
+
+          <button class="nav-item neon-btn" data-view="storage" type="button">
+            <span class="btn-bg"></span>
+            <span class="btn-content">
+              <svg class="icon" viewBox="0 0 24 24" fill="none">
+                <path d="M3 7C3 5.9 3.9 5 5 5H9.5L11.5 7.5H19C20.1 7.5 21 8.4 21 9.5V17C21 18.1 20.1 19 19 19H5C3.9 19 3 18.1 3 17V7Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+              </svg>
+              <span>Vault &amp; Folders</span>
+            </span>
+          </button>
+
+          <button class="nav-item neon-btn" data-view="appearance" type="button">
+            <span class="btn-bg"></span>
+            <span class="btn-content">
+              <svg class="icon" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.7"/>
+                <path d="M12 2V5M12 19V22M4.9 4.9L7.1 7.1M16.9 16.9L19.1 19.1M2 12H5M19 12H22M4.9 19.1L7.1 16.9M16.9 7.1L19.1 4.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>
+              <span>3D &amp; Theme</span>
+            </span>
+          </button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="mini-stat glass-panel">
+            <div class="mini-head">
+              <span>CLOUD PIPE</span>
+              <span class="accent-label" id="sidebar-pipe-state">IDLE</span>
+            </div>
+            <div class="mini-val" id="sidebar-speed">0.0 Mbps</div>
+            <div class="mini-sub">
+              <span id="sidebar-threads">Auto Tune</span>
+              <span id="sidebar-caps">FFmpeg · 64x</span>
+            </div>
+            <div class="eq-bars" id="eq-bars" aria-hidden="true">
+              <span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+
+          <div class="quick-actions-foot">
+            <button id="btn-open-vault" class="neon-btn neon-ghost compact sidebar-theme-btn" type="button">
+              <span class="btn-bg"></span><span class="btn-border"></span>
+              <span class="btn-content"><span>Export ZIP</span></span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <main class="main-stage">
+        <!-- VIEW 1: TRANSFERS -->
+        <section class="view active" id="view-transfers">
+          <form class="command-dock glass-panel" id="download-form" autocomplete="off">
+            <div class="dock-glow-line" aria-hidden="true"></div>
+            <div class="input-wrap">
+              <span class="input-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none">
+                  <path d="M10 13.5A4.5 4.5 0 0 0 16.4 13.5L18.8 11.1A4.5 4.5 0 0 0 12.4 4.7L11 6.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <path d="M14 10.5A4.5 4.5 0 0 0 7.6 10.5L5.2 12.9A4.5 4.5 0 0 0 11.6 19.3L13 17.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+              </span>
+              <input
+                id="url-input"
+                type="text"
+                placeholder="Paste Google Drive, mirror, or direct file URL..."
+                spellcheck="false"
+                aria-label="Download URL"
+              />
+              <button id="btn-clear-url" class="clear-btn neon-btn neon-icon" type="button" aria-label="Clear URL" hidden>
+                <span class="btn-bg"></span>
+                <span class="btn-content">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M8 8L16 16M16 8L8 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </span>
+              </button>
+            </div>
+
+            <div class="dock-actions">
+              <button id="btn-paste" class="neon-btn neon-ghost" type="button">
+                <span class="btn-bg"></span><span class="btn-border"></span>
+                <span class="btn-content"><span>Paste</span></span>
+              </button>
+
+              <div class="segmented-pill" id="thread-selector" role="group" aria-label="Connection streams">
+                <div class="seg-thumb" aria-hidden="true"></div>
+                <button class="seg-btn neon-btn active" data-threads="0" type="button"><span class="btn-content">Auto</span></button>
+                <button class="seg-btn neon-btn" data-threads="8" type="button"><span class="btn-content">8x</span></button>
+                <button class="seg-btn neon-btn" data-threads="16" type="button"><span class="btn-content">16x</span></button>
+                <button class="seg-btn neon-btn" data-threads="32" type="button"><span class="btn-content">32x</span></button>
+                <button class="seg-btn neon-btn" data-threads="64" type="button"><span class="btn-content">64x</span></button>
+              </div>
+
+              <button id="btn-download" class="neon-btn neon-primary" type="submit">
+                <span class="btn-trace" aria-hidden="true"></span>
+                <span class="btn-bg"></span><span class="btn-border"></span>
+                <span class="btn-content"><span>Download</span></span>
+              </button>
+            </div>
+          </form>
+
+          <!-- Cross-Platform Device Helper Banner -->
+          <div class="device-banner glass-panel" id="device-banner">
+            <div class="device-banner-left">
+              <span class="stat-tag" id="device-badge">CROSS-PLATFORM PWA</span>
+              <span id="device-tip-text">Works on Android, iPhone/iOS Safari &amp; PC — completed files save right to your device.</span>
+            </div>
+            <button id="btn-banner-action" class="neon-btn neon-outline compact" type="button">
+              <span class="btn-bg"></span><span class="btn-border"></span>
+              <span class="btn-content"><span id="device-action-label">Download Vault ZIP</span></span>
+            </button>
+          </div>
+
+          <div class="telemetry-strip">
+            <div class="stat-card glass-panel">
+              <div class="stat-meta">
+                <span class="stat-label">LIVE THROUGHPUT</span>
+                <span class="stat-tag" id="throughput-mode">IDLE</span>
+              </div>
+              <div class="stat-value-row">
+                <span class="stat-value" id="kpi-speed">0.0 <small>Mbps</small></span>
+                <svg class="sparkline" id="kpi-sparkline" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true">
+                  <path class="spark-fill" d="M0 30 L120 30 L120 32 L0 32 Z"></path>
+                  <path class="spark-line" d="M0 29 L120 29"></path>
+                </svg>
+              </div>
+            </div>
+
+            <div class="stat-card glass-panel">
+              <div class="stat-meta">
+                <span class="stat-label">QUEUE STATE</span>
+                <span class="stat-tag">64X CAPABLE</span>
+              </div>
+              <div class="stat-value-row">
+                <span class="stat-value" id="kpi-queue">0 <small>Active</small> · 0 <small>Done</small></span>
+              </div>
+            </div>
+
+            <div class="stat-card glass-panel">
+              <div class="stat-meta">
+                <span class="stat-label">SESSION VOLUME</span>
+                <span class="stat-tag" id="speed-cap-tag">UNLIMITED</span>
+              </div>
+              <div class="stat-value-row">
+                <span class="stat-value" id="kpi-volume">0.00 <small>GB Pulled</small></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="queue-head">
+            <div class="filter-tabs" id="filter-tabs" role="tablist">
+              <button class="tab-btn neon-btn active" data-filter="all" type="button"><span class="btn-content">All</span></button>
+              <button class="tab-btn neon-btn" data-filter="active" type="button"><span class="btn-content">Active</span></button>
+              <button class="tab-btn neon-btn" data-filter="paused" type="button"><span class="btn-content">Paused</span></button>
+              <button class="tab-btn neon-btn" data-filter="done" type="button"><span class="btn-content">Done</span></button>
+              <div class="tab-underline" id="tab-underline" aria-hidden="true"></div>
+            </div>
+
+            <div class="queue-actions">
+              <button id="btn-pause-all" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Pause All</span></span></button>
+              <button id="btn-resume-all" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Resume All</span></span></button>
+              <button id="btn-clear-done" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear Done</span></span></button>
+            </div>
+          </div>
+
+          <div class="transfer-list" id="transfer-list"></div>
+        </section>
+
+        <!-- VIEW 2: YOUTUBE VIDEO & SONG SEARCH STUDIO -->
+        <section class="view" id="view-youtube">
+          <div class="panel-header">
+            <div>
+              <h2>YouTube Video &amp; Song Search Studio</h2>
+              <p>Search any song directly by name OR paste a YouTube link for MP4 (up to 1080p) or MP3 (up to 320kbps).</p>
+            </div>
+            <span class="stat-tag">MP4 -&gt; Videos/ · MP3 -&gt; Mood Songs/</span>
+          </div>
+
+          <form class="command-dock glass-panel" id="yt-form" autocomplete="off">
+            <div class="dock-glow-line" aria-hidden="true"></div>
+            <div class="input-wrap">
+              <span class="input-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none">
+                  <rect x="3" y="5.5" width="18" height="13" rx="3.5" stroke="currentColor" stroke-width="1.7"/>
+                  <path d="M10.2 9.2L15.2 12L10.2 14.8V9.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <input id="yt-url-input" class="studio-url-input" type="text" placeholder="Type song name to search OR paste YouTube URL..." spellcheck="false" aria-label="YouTube Search or URL" />
+              <button id="btn-yt-clear" class="clear-btn neon-btn neon-icon" type="button" aria-label="Clear YouTube input" hidden>
+                <span class="btn-bg"></span>
+                <span class="btn-content"><svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M8 8L16 16M16 8L8 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+              </button>
+            </div>
+
+            <div class="dock-actions">
+              <button id="btn-yt-paste" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Paste</span></span></button>
+              <button id="btn-yt-search" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Search Songs</span></span></button>
+              <button id="btn-yt-fetch" class="neon-btn neon-primary compact" type="submit"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Get Formats</span></span></button>
+            </div>
+          </form>
+
+          <div class="glass-panel studio-panel" id="yt-studio-panel">
+            <div class="yt-format-bar">
+              <div class="studio-format-left">
+                <span class="yt-section-label">SELECT FORMAT</span>
+                <span class="host-pill" id="yt-folder-pill">Saves to Videos/</span>
+              </div>
+              <div class="segmented-pill" id="yt-format-tabs" role="tablist">
+                <div class="seg-thumb" id="yt-fmt-thumb" aria-hidden="true"></div>
+                <button class="seg-btn neon-btn active" data-fmt="mp4" type="button"><span class="btn-content">MP4 · Video</span></button>
+                <button class="seg-btn neon-btn" data-fmt="mp3" type="button"><span class="btn-content">MP3 · Audio</span></button>
+              </div>
+            </div>
+
+            <div class="yt-mood-bar">
+              <div class="studio-format-left">
+                <span class="yt-section-label">SONG MOOD / ID3</span>
+                <span class="mono-dim">Auto-tags Sad / DJ / Normal Songs</span>
+              </div>
+              <div class="segmented-pill" id="yt-mood-tabs" role="tablist">
+                <div class="seg-thumb" id="yt-mood-thumb" aria-hidden="true"></div>
+                <button class="seg-btn neon-btn active" data-mood="auto" type="button"><span class="btn-content">Auto</span></button>
+                <button class="seg-btn neon-btn" data-mood="sad" type="button"><span class="btn-content">Sad</span></button>
+                <button class="seg-btn neon-btn" data-mood="dj" type="button"><span class="btn-content">DJ</span></button>
+                <button class="seg-btn neon-btn" data-mood="normal" type="button"><span class="btn-content">Normal</span></button>
+              </div>
+            </div>
+
+            <div class="yt-loading" id="yt-loading" hidden>
+              <div class="yt-spinner"></div>
+              <span id="yt-loading-text">Searching YouTube / analyzing streams...</span>
+            </div>
+
+            <div id="yt-search-wrap" hidden>
+              <div class="yt-q-head" style="margin-bottom: 8px;">
+                <span class="yt-section-label" id="yt-search-query-label">SEARCH RESULTS</span>
+                <button id="btn-yt-clear-search" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+              </div>
+              <div class="yt-search-results" id="yt-search-results"></div>
+            </div>
+
+            <div class="studio-empty" id="yt-placeholder">
+              <span>Type a song name and tap <strong>Search Songs</strong>, OR paste a YouTube link to pick <strong>MP4 (144p–1080p)</strong> or <strong>MP3 (64–320kbps)</strong>.</span>
+            </div>
+
+            <div class="yt-body" id="yt-body" hidden>
+              <div class="yt-video-card glass-panel">
+                <div class="yt-thumb-wrap">
+                  <img id="yt-thumb" src="" alt="" />
+                  <span class="yt-dur" id="yt-duration">0:00</span>
+                </div>
+                <div class="yt-meta">
+                  <h3 id="yt-video-title">YouTube Video</h3>
+                  <p id="yt-video-channel">Channel</p>
+                </div>
+              </div>
+
+              <div class="yt-quality-wrap">
+                <div class="yt-q-head">
+                  <span class="yt-section-label" id="yt-q-caption">VIDEO QUALITY</span>
+                  <span class="mono-val" id="yt-q-selected-info">1080p</span>
+                </div>
+                <div class="yt-quality-grid" id="yt-quality-grid"></div>
+              </div>
+
+              <div class="yt-dialog-foot">
+                <div style="display:flex;gap:8px;">
+                  <button id="btn-yt-back-search" class="neon-btn neon-ghost compact" type="button" hidden><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Back to Search</span></span></button>
+                  <button id="btn-yt-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                </div>
+                <button id="btn-yt-start" class="neon-btn neon-primary" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="yt-start-label">Download MP4</span></span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="transfer-list" id="yt-transfer-list"></div>
+        </section>
+
+        <!-- VIEW 3: INSTAGRAM STUDIO -->
+        <section class="view" id="view-instagram">
+          <div class="panel-header">
+            <div>
+              <h2>Instagram Video &amp; MP3 Studio</h2>
+              <p>Paste an Instagram Reel, Video Post, or Share link to download MP4 or extract MP3 audio.</p>
+            </div>
+            <span class="stat-tag">MP4 -&gt; Videos/ · MP3 -&gt; Songs/</span>
+          </div>
+
+          <form class="command-dock glass-panel" id="ig-form" autocomplete="off">
+            <div class="dock-glow-line" aria-hidden="true"></div>
+            <div class="input-wrap">
+              <span class="input-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none">
+                  <rect x="4" y="4" width="16" height="16" rx="4.5" stroke="currentColor" stroke-width="1.7"/>
+                  <circle cx="12" cy="12" r="3.4" stroke="currentColor" stroke-width="1.7"/>
+                </svg>
+              </span>
+              <input id="ig-url-input" class="studio-url-input" type="text" placeholder="Paste Instagram link (instagram.com/reel/..., /p/..., /share/...)..." spellcheck="false" aria-label="Instagram URL" />
+              <button id="btn-ig-clear" class="clear-btn neon-btn neon-icon" type="button" hidden><span class="btn-bg"></span><span class="btn-content"><svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M8 8L16 16M16 8L8 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span></button>
+            </div>
+            <div class="dock-actions">
+              <button id="btn-ig-paste" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Paste</span></span></button>
+              <button id="btn-ig-fetch" class="neon-btn neon-primary compact" type="submit"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Get Formats</span></span></button>
+            </div>
+          </form>
+
+          <div class="glass-panel studio-panel" id="ig-studio-panel">
+            <div class="yt-format-bar">
+              <div class="studio-format-left">
+                <span class="yt-section-label">SELECT FORMAT</span>
+                <span class="host-pill" id="ig-folder-pill">Saves to Videos/</span>
+              </div>
+              <div class="segmented-pill" id="ig-format-tabs" role="tablist">
+                <div class="seg-thumb" id="ig-fmt-thumb" aria-hidden="true"></div>
+                <button class="seg-btn neon-btn active" data-fmt="mp4" type="button"><span class="btn-content">MP4 · Video</span></button>
+                <button class="seg-btn neon-btn" data-fmt="mp3" type="button"><span class="btn-content">MP3 · Audio</span></button>
+              </div>
+            </div>
+
+            <div class="yt-mood-bar">
+              <div class="studio-format-left">
+                <span class="yt-section-label">SONG FOLDER</span>
+                <span class="mono-dim">Applies when saving MP3</span>
+              </div>
+              <div class="segmented-pill" id="ig-mood-tabs" role="tablist">
+                <div class="seg-thumb" id="ig-mood-thumb" aria-hidden="true"></div>
+                <button class="seg-btn neon-btn active" data-mood="auto" type="button"><span class="btn-content">Auto</span></button>
+                <button class="seg-btn neon-btn" data-mood="sad" type="button"><span class="btn-content">Sad</span></button>
+                <button class="seg-btn neon-btn" data-mood="dj" type="button"><span class="btn-content">DJ</span></button>
+                <button class="seg-btn neon-btn" data-mood="normal" type="button"><span class="btn-content">Normal</span></button>
+              </div>
+            </div>
+
+            <div class="yt-loading" id="ig-loading" hidden><div class="yt-spinner"></div><span id="ig-loading-text">Inspecting Instagram Reel/Post streams...</span></div>
+            <div class="studio-empty" id="ig-placeholder"><span>Paste an Instagram Reel or Post link above and tap <strong>Get Formats</strong> for <strong>MP4 Video</strong> or <strong>MP3 Audio</strong>.</span></div>
+
+            <div class="yt-body" id="ig-body" hidden>
+              <div class="yt-video-card glass-panel">
+                <div class="yt-thumb-wrap"><img id="ig-thumb" src="" alt="" /><span class="yt-dur" id="ig-duration">0:00</span></div>
+                <div class="yt-meta"><h3 id="ig-video-title">Instagram Reel</h3><p id="ig-video-channel">Instagram</p></div>
+              </div>
+              <div class="yt-quality-wrap">
+                <div class="yt-q-head"><span class="yt-section-label" id="ig-q-caption">VIDEO QUALITY</span><span class="mono-val" id="ig-q-selected-info">1080p</span></div>
+                <div class="yt-quality-grid" id="ig-quality-grid"></div>
+              </div>
+              <div class="yt-dialog-foot">
+                <button id="btn-ig-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                <button id="btn-ig-start" class="neon-btn neon-primary" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="ig-start-label">Download MP4</span></span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="transfer-list" id="ig-transfer-list"></div>
+        </section>
+
+        <!-- VIEW 4: PINTEREST STUDIO -->
+        <section class="view" id="view-pinterest">
+          <div class="panel-header">
+            <div>
+              <h2>Pinterest Video &amp; MP3 Studio</h2>
+              <p>Paste a Pinterest Video Pin or pin.it short link to download MP4 or extract MP3 audio.</p>
+            </div>
+            <span class="stat-tag">MP4 -&gt; Videos/ · MP3 -&gt; Songs/</span>
+          </div>
+
+          <form class="command-dock glass-panel" id="pin-form" autocomplete="off">
+            <div class="dock-glow-line" aria-hidden="true"></div>
+            <div class="input-wrap">
+              <span class="input-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/>
+                  <path d="M10.4 17.5L11.8 11.4M11.8 11.4C11.4 10.6 11.5 9.2 12.6 8.7C13.7 8.2 14.9 9 14.8 10.4C14.7 12.1 13.4 13.4 12 13.1C11.5 13 11.2 12.6 11.4 11.9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                </svg>
+              </span>
+              <input id="pin-url-input" class="studio-url-input" type="text" placeholder="Paste Pinterest link (pinterest.com/pin/..., pin.it/...)..." spellcheck="false" aria-label="Pinterest URL" />
+              <button id="btn-pin-clear" class="clear-btn neon-btn neon-icon" type="button" hidden><span class="btn-bg"></span><span class="btn-content"><svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M8 8L16 16M16 8L8 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span></button>
+            </div>
+            <div class="dock-actions">
+              <button id="btn-pin-paste" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Paste</span></span></button>
+              <button id="btn-pin-fetch" class="neon-btn neon-primary compact" type="submit"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Get Formats</span></span></button>
+            </div>
+          </form>
+
+          <div class="glass-panel studio-panel" id="pin-studio-panel">
+            <div class="yt-format-bar">
+              <div class="studio-format-left">
+                <span class="yt-section-label">SELECT FORMAT</span>
+                <span class="host-pill" id="pin-folder-pill">Saves to Videos/</span>
+              </div>
+              <div class="segmented-pill" id="pin-format-tabs" role="tablist">
+                <div class="seg-thumb" id="pin-fmt-thumb" aria-hidden="true"></div>
+                <button class="seg-btn neon-btn active" data-fmt="mp4" type="button"><span class="btn-content">MP4 · Video</span></button>
+                <button class="seg-btn neon-btn" data-fmt="mp3" type="button"><span class="btn-content">MP3 · Audio</span></button>
+              </div>
+            </div>
+
+            <div class="yt-mood-bar">
+              <div class="studio-format-left">
+                <span class="yt-section-label">SONG FOLDER</span>
+                <span class="mono-dim">Applies when saving MP3</span>
+              </div>
+              <div class="segmented-pill" id="pin-mood-tabs" role="tablist">
+                <div class="seg-thumb" id="pin-mood-thumb" aria-hidden="true"></div>
+                <button class="seg-btn neon-btn active" data-mood="auto" type="button"><span class="btn-content">Auto</span></button>
+                <button class="seg-btn neon-btn" data-mood="sad" type="button"><span class="btn-content">Sad</span></button>
+                <button class="seg-btn neon-btn" data-mood="dj" type="button"><span class="btn-content">DJ</span></button>
+                <button class="seg-btn neon-btn" data-mood="normal" type="button"><span class="btn-content">Normal</span></button>
+              </div>
+            </div>
+
+            <div class="yt-loading" id="pin-loading" hidden><div class="yt-spinner"></div><span id="pin-loading-text">Inspecting Pinterest Pin streams...</span></div>
+            <div class="studio-empty" id="pin-placeholder"><span>Paste a Pinterest Video Pin or pin.it link above and tap <strong>Get Formats</strong> for <strong>MP4 Video</strong> or <strong>MP3 Audio</strong>.</span></div>
+
+            <div class="yt-body" id="pin-body" hidden>
+              <div class="yt-video-card glass-panel">
+                <div class="yt-thumb-wrap"><img id="pin-thumb" src="" alt="" /><span class="yt-dur" id="pin-duration">0:00</span></div>
+                <div class="yt-meta"><h3 id="pin-video-title">Pinterest Video</h3><p id="pin-video-channel">Pinterest</p></div>
+              </div>
+              <div class="yt-quality-wrap">
+                <div class="yt-q-head"><span class="yt-section-label" id="pin-q-caption">VIDEO QUALITY</span><span class="mono-val" id="pin-q-selected-info">720p</span></div>
+                <div class="yt-quality-grid" id="pin-quality-grid"></div>
+              </div>
+              <div class="yt-dialog-foot">
+                <button id="btn-pin-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                <button id="btn-pin-start" class="neon-btn neon-primary" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="pin-start-label">Download MP4</span></span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="transfer-list" id="pin-transfer-list"></div>
+        </section>
+
+        <!-- VIEW 5: SPEED LAB -->
+        <section class="view" id="view-telemetry">
+          <div class="panel-header">
+            <div><h2>Real-Time Speed Lab</h2><p>Live socket matrix &amp; multi-connection throughput telemetry.</p></div>
+            <div class="dock-actions">
+              <button class="neon-btn neon-ghost compact" data-subnav="storage" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Vault &amp; Cookies</span></span></button>
+              <button class="neon-btn neon-ghost compact" data-subnav="appearance" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>3D &amp; Theme</span></span></button>
+            </div>
+          </div>
+
+          <div class="telemetry-grid">
+            <div class="glass-panel gauge-card span-2">
+              <div class="gauge-head">
+                <span class="stat-label">AGGREGATE SERVER STREAM VELOCITY</span>
+                <span class="mono-val" id="lab-peak-speed">Peak: 0.0 Mbps</span>
+              </div>
+              <canvas id="telemetry-canvas" class="telemetry-canvas" width="900" height="220"></canvas>
+            </div>
+
+            <div class="glass-panel gauge-card span-2">
+              <div class="gauge-head">
+                <span class="stat-label">SOCKET LANE MATRIX (UP TO 64X PARALLEL CHUNKS)</span>
+                <span class="stat-tag" id="lab-active-lanes">0 LANES</span>
+              </div>
+              <div class="lane-grid" id="lane-grid"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: VAULT & RULES -->
+        <section class="view" id="view-storage">
+          <div class="panel-header">
+            <div><h2>Vault, Folder Rules &amp; Cloud Cookies</h2><p>Export organized folders as ZIP or configure optional YouTube session cookies.</p></div>
+            <div class="dock-actions">
+              <button class="neon-btn neon-ghost compact" data-subnav="telemetry" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Speed Lab</span></span></button>
+              <button class="neon-btn neon-ghost compact" data-subnav="appearance" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>3D &amp; Theme</span></span></button>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="glass-panel settings-card">
+              <span class="stat-label">ORGANIZED FOLDER EXPORT (MOBILE, iOS &amp; PC)</span>
+              <p class="mono-dim" style="margin:0;">Packages all finished files into Videos/, Songs/Sad Songs/, Songs/DJ Songs/, Songs/Normal Songs/ inside one ZIP archive.</p>
+              <button id="btn-download-vault-zip" class="neon-btn neon-primary" type="button">
+                <span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span>
+                <span class="btn-content"><span>Download Organized Vault ZIP</span></span>
+              </button>
+            </div>
+
+            <div class="glass-panel settings-card">
+              <span class="stat-label">SMART CATEGORIZATION RULES</span>
+              <div class="toggle-row">
+                <div><strong>Separate Videos &amp; Songs</strong><p>Tag MP4 as Videos/ &amp; MP3 as Songs/</p></div>
+                <button class="switch-btn active" data-switch="media_folders" type="button" aria-pressed="true"><span class="switch-knob"></span></button>
+              </div>
+              <div class="toggle-row">
+                <div><strong>Sad / DJ / Normal Mood Subfolders</strong><p>Auto-detect song mood + write MP3 ID3 tags</p></div>
+                <button class="switch-btn active" data-switch="song_mood_folders" type="button" aria-pressed="true"><span class="switch-knob"></span></button>
+              </div>
+              <div class="toggle-row">
+                <div><strong>Auto-Sort Archives, Installers &amp; Docs</strong><p>Sort ZIP, APK, EXE, PDF cleanly into vault folders</p></div>
+                <button class="switch-btn active" data-switch="auto_categorize" type="button" aria-pressed="true"><span class="switch-knob"></span></button>
+              </div>
+            </div>
+
+            <div class="glass-panel settings-card span-2">
+              <div class="gauge-head">
+                <span class="stat-label">OPTIONAL YOUTUBE / INSTAGRAM COOKIES (LOCAL BROWSER ONLY)</span>
+                <span class="stat-tag" id="cookies-status-tag">NOT SET</span>
+              </div>
+              <p class="mono-dim" style="margin:0;">If YouTube requests bot sign-in on a cloud IP, paste Netscape cookies.txt here (saved only inside your device browser).</p>
+              <textarea id="input-cookies-txt" class="cookies-box" placeholder="# Netscape HTTP Cookie File (optional)..."></textarea>
+              <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <button id="btn-clear-cookies" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                <button id="btn-save-cookies" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Save Cookies Locally</span></span></button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 7: 3D & THEME LAB -->
+        <section class="view" id="view-appearance">
+          <div class="panel-header">
+            <div><h2>3D Engine, Liquid &amp; Neon Theme Studio</h2><p>Control the 3D Torus Reactor, GPU fluid shader, and Low-RAM battery saver mode.</p></div>
+            <div class="dock-actions">
+              <button class="neon-btn neon-ghost compact" data-subnav="telemetry" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Speed Lab</span></span></button>
+              <button class="neon-btn neon-ghost compact" data-subnav="storage" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Vault &amp; Cookies</span></span></button>
+              <button id="btn-reset-visuals" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Reset</span></span></button>
+            </div>
+          </div>
+
+          <div class="appearance-grid">
+            <div class="glass-panel settings-card">
+              <div class="gauge-head">
+                <span class="stat-label">NEON COLOR PRESETS</span>
+                <span class="stat-tag" id="val-preset-name">Glacier Cyan</span>
+              </div>
+              <div class="preset-grid">
+                <button class="neon-btn neon-outline preset-btn" data-preset="cyan" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span class="swatch" style="--sw:#38e8ff"></span><span>Cyan</span></span></button>
+                <button class="neon-btn neon-outline preset-btn" data-preset="cobalt" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span class="swatch" style="--sw:#4d8cff"></span><span>Cobalt</span></span></button>
+                <button class="neon-btn neon-outline preset-btn" data-preset="crimson" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span class="swatch" style="--sw:#ff3b5c"></span><span>Crimson</span></span></button>
+                <button class="neon-btn neon-outline preset-btn" data-preset="violet" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span class="swatch" style="--sw:#a855f7"></span><span>Violet</span></span></button>
+                <button class="neon-btn neon-outline preset-btn" data-preset="emerald" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span class="swatch" style="--sw:#22e58a"></span><span>Emerald</span></span></button>
+                <button class="neon-btn neon-outline preset-btn" data-preset="amber" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span class="swatch" style="--sw:#ffaa2b"></span><span>Amber</span></span></button>
+              </div>
+
+              <div class="color-pick-row">
+                <label class="picker-box" for="color-primary">
+                  <span>Primary</span>
+                  <span class="mono-val" id="val-color-primary">#38E8FF</span>
+                  <input id="color-primary" type="color" value="#38e8ff" />
+                </label>
+                <label class="picker-box" for="color-secondary">
+                  <span>Secondary</span>
+                  <span class="mono-val" id="val-color-secondary">#A78BFA</span>
+                  <input id="color-secondary" type="color" value="#a78bfa" />
+                </label>
+              </div>
+
+              <div class="toggle-row">
+                <div><strong>Multi-Color 3D Gradient</strong><p>Blend primary &amp; secondary colors across 3D mesh</p></div>
+                <button id="switch-multicolor" class="switch-btn" type="button" aria-pressed="false"><span class="switch-knob"></span></button>
+              </div>
+            </div>
+
+            <div class="glass-panel settings-card">
+              <div class="gauge-head">
+                <span class="stat-label">3D REACTOR &amp; LOW-RAM MODE</span>
+                <span class="stat-tag" id="val-liquid-state">3D + LIQUID ON</span>
+              </div>
+
+              <div class="toggle-row">
+                <div><strong>Enable 3D + Liquid Engine</strong><p>Turn OFF to save RAM &amp; battery on older phones/PCs</p></div>
+                <button id="switch-liquid-bg" data-liquid-switch class="switch-btn active" type="button" aria-pressed="true"><span class="switch-knob"></span></button>
+              </div>
+
+              <div class="control-head">
+                <label for="slider-reactivity">Liquid Wave Reactivity</label>
+                <span class="mono-val" id="val-reactivity">1.00x</span>
+              </div>
+              <input id="slider-reactivity" type="range" min="0.3" max="2.0" step="0.05" value="1.0" />
+
+              <div class="control-head">
+                <label for="slider-tilt">3D Card Depth Tilt</label>
+                <span class="mono-val" id="val-tilt">1.00x</span>
+              </div>
+              <input id="slider-tilt" type="range" min="0" max="1.6" step="0.1" value="1.0" />
+
+              <div class="control-head">
+                <label for="slider-glow">Neon Glow Intensity</label>
+                <span class="mono-val" id="val-glow">100%</span>
+              </div>
+              <input id="slider-glow" type="range" min="0.3" max="1.6" step="0.05" value="1.0" />
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile & iOS Bottom Glass Navigation -->
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <button class="mob-nav-btn active" data-view="transfers" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 3V15M12 15L7 10M12 15L17 10M4 19H20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span>Transfers</span>
+        <span class="mob-badge" id="mob-count" hidden>0</span>
+      </button>
+      <button class="mob-nav-btn" data-view="youtube" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none"><rect x="3" y="5.5" width="18" height="13" rx="3.5" stroke="currentColor" stroke-width="1.7"/><path d="M10.2 9.2L15.2 12L10.2 14.8V9.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        <span>YT Songs</span>
+        <span class="mob-badge" id="mob-yt-count" hidden>0</span>
+      </button>
+      <button class="mob-nav-btn" data-view="instagram" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="4.5" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="3.4" stroke="currentColor" stroke-width="1.7"/></svg>
+        <span>Insta</span>
+        <span class="mob-badge" id="mob-ig-count" hidden>0</span>
+      </button>
+      <button class="mob-nav-btn" data-view="pinterest" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.7"/><path d="M10.4 17.5L11.8 11.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span>Pin</span>
+        <span class="mob-badge" id="mob-pin-count" hidden>0</span>
+      </button>
+      <button class="mob-nav-btn" data-view="appearance" type="button">
+        <svg class="icon" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.7"/><path d="M12 2V5M12 19V22M2 12H5M19 12H22" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <span>3D · Vault</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/liquid.js"></script>
+  <script src="/static/flux3d.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
