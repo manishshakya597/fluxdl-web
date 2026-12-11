@@ -337,6 +337,8 @@ class WebDownloadItem:
     platform: str = ""  # "" | "youtube" | "instagram" | "pinterest"
     song_mood: str = "auto"
     search_query: str = ""
+    thumbnail_url: str = ""
+    trim_intro: bool = False
     auto_categorize: bool = True
     media_folders: bool = True
     song_mood_folders: bool = True
@@ -834,6 +836,11 @@ class WebTaskRunner:
             uploader = resolved["uploader"]
             tags = resolved.get("tags") or []
             canonical_url = resolved.get("url") or self.item.url
+            thumb_url = resolved.get("thumbnail") or self.item.thumbnail_url or ""
+            vid_id = str(resolved.get("video_id") or "")
+            dur_sec = float(resolved.get("duration") or 0)
+            if thumb_url and not self.item.thumbnail_url:
+                self.item.thumbnail_url = thumb_url
             v_fmt = resolved["video"]
             a_fmt = resolved["audio"]
 
@@ -903,10 +910,21 @@ class WebTaskRunner:
                 ffmpeg_mux_mp4(v_ready, a_ready, tmp_out, vcodec=str((v_fmt or {}).get("vcodec") or ""))
             else:
                 mood_tag = self.item.folder_rel.split("/")[-1] if "/" in self.item.folder_rel else ""
-                self.item.stage = f"Converting MP3 {self.item.quality}kbps..."
+                self.item.stage = f"Converting MP3 + Cover Art ({self.item.quality}kbps)..."
                 self.engine.notify_client(self.item.client_id, force=True)
                 assert a_ready is not None
-                ffmpeg_convert_mp3(a_ready, tmp_out, self.item.quality, title=title, artist=uploader, mood_folder=mood_tag)
+                ffmpeg_convert_mp3(
+                    a_ready,
+                    tmp_out,
+                    self.item.quality,
+                    title=title,
+                    artist=uploader,
+                    mood_folder=mood_tag,
+                    thumbnail_url=thumb_url,
+                    trim_intro=self.item.trim_intro,
+                    video_id=vid_id,
+                    duration_sec=dur_sec,
+                )
 
             tmp_out.replace(final_file)
             shutil.rmtree(parts_dir, ignore_errors=True)
@@ -1045,7 +1063,26 @@ class WebTaskRunner:
         if not candidates:
             raise RuntimeError("Media conversion produced no output file")
         final_file = job_dir / self.item.name
-        candidates[0].replace(final_file)
+        produced = candidates[0]
+        if self.item.media_type == "mp3" and (self.item.thumbnail_url or self.item.trim_intro):
+            try:
+                mood_tag = self.item.folder_rel.split("/")[-1] if "/" in self.item.folder_rel else ""
+                tagged_tmp = parts_dir / "hls_tagged.mp3"
+                ffmpeg_convert_mp3(
+                    produced,
+                    tagged_tmp,
+                    self.item.quality,
+                    title=title,
+                    artist=uploader,
+                    mood_folder=mood_tag,
+                    thumbnail_url=self.item.thumbnail_url,
+                    trim_intro=self.item.trim_intro,
+                )
+                if tagged_tmp.exists() and tagged_tmp.stat().st_size > 1024:
+                    produced = tagged_tmp
+            except Exception:
+                pass
+        produced.replace(final_file)
         shutil.rmtree(parts_dir, ignore_errors=True)
         self._mark_done(final_file)
 
@@ -1229,6 +1266,8 @@ class WebDownloadEngine:
         song_mood: str = "auto",
         search_query: str = "",
         *,
+        thumbnail_url: str = "",
+        trim_intro: bool = False,
         auto_categorize: bool = True,
         media_folders: bool = True,
         song_mood_folders: bool = True,
@@ -1284,6 +1323,8 @@ class WebDownloadEngine:
             platform=plat,
             song_mood=mood,
             search_query=str(search_query or ""),
+            thumbnail_url=str(thumbnail_url or ""),
+            trim_intro=bool(trim_intro),
             yt_cookies_txt=cookies_txt or "",
             auto_categorize=auto_categorize,
             media_folders=media_folders,
