@@ -33,6 +33,7 @@
       auto_categorize: true,
       media_folders: true,
       song_mood_folders: true,
+      trim_intro: false,
       speed_unit: "mbps",
       cookies_txt: "",
       theme: {
@@ -70,8 +71,85 @@
     config: loadStoredConfig(),
     autoSavedIds: new Set(),
     knownPendingIds: new Set(),
+    pendingSaveInAppIds: new Set(),
     deferredInstallPrompt: null,
   };
+
+  // ========================================================================
+  // IndexedDB In-App MP3 Vault (ONLY MP3 Songs stored in App; Videos/Files go to Device)
+  // ========================================================================
+  const FluxAudioVault = (() => {
+    const DB_NAME = "fluxdl_audio_vault";
+    const STORE_NAME = "songs";
+    let dbPromise = null;
+
+    function openDb() {
+      if (dbPromise) return dbPromise;
+      if (!window.indexedDB) return Promise.reject(new Error("IndexedDB unavailable"));
+      dbPromise = new Promise((resolve, reject) => {
+        const req = window.indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: "id" });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      return dbPromise;
+    }
+
+    async function listSongs() {
+      try {
+        const db = await openDb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const req = tx.objectStore(STORE_NAME).getAll();
+          req.onsuccess = () => resolve((req.result || []).sort((a, b) => (b.created_at || 0) - (a.created_at || 0)));
+          req.onerror = () => reject(req.error);
+        });
+      } catch (_) {
+        return [];
+      }
+    }
+
+    async function getSong(id) {
+      try {
+        const db = await openDb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const req = tx.objectStore(STORE_NAME).get(id);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function putSong(song) {
+      const db = await openDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).put(song);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function deleteSong(id) {
+      const db = await openDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).delete(id);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    return { listSongs, getSong, putSong, deleteSong };
+  })();
 
   function saveLocalConfig() {
     try {
@@ -316,8 +394,67 @@
 
   const studios = {};
 
+  // ========================================================================
+  // Search History & Liked Songs (Persistent Local Favorites)
+  // ========================================================================
+  const FluxMusicPrefs = (() => {
+    const HIST_KEY = "flux_yt_search_history";
+    const LIKE_KEY = "flux_liked_songs";
+
+    function loadArr(key) {
+      try {
+        const arr = JSON.parse(localStorage.getItem(key) || "[]");
+        return Array.isArray(arr) ? arr : [];
+      } catch (_) { return []; }
+    }
+    function saveArr(key, arr) {
+      try { localStorage.setItem(key, JSON.stringify(arr)); } catch (_) {}
+    }
+
+    return {
+      getHistory() { return loadArr(HIST_KEY); },
+      addHistory(q) {
+        const clean = String(q || "").trim();
+        if (!clean || clean.length < 2) return;
+        const next = [clean, ...loadArr(HIST_KEY).filter((x) => x.toLowerCase() !== clean.toLowerCase())].slice(0, 10);
+        saveArr(HIST_KEY, next);
+      },
+      removeHistory(q) {
+        const low = String(q || "").toLowerCase();
+        saveArr(HIST_KEY, loadArr(HIST_KEY).filter((x) => x.toLowerCase() !== low));
+      },
+      getLikes() { return loadArr(LIKE_KEY); },
+      trackKey(t) { return String(t?.url || t?.title || "").trim().toLowerCase(); },
+      isLiked(t) {
+        const k = this.trackKey(t);
+        return Boolean(k && loadArr(LIKE_KEY).some((x) => this.trackKey(x) === k));
+      },
+      toggleLike(t) {
+        const k = this.trackKey(t);
+        if (!k) return false;
+        const cur = loadArr(LIKE_KEY);
+        const exists = cur.some((x) => this.trackKey(x) === k);
+        const next = exists
+          ? cur.filter((x) => this.trackKey(x) !== k)
+          : [{
+              url: t.url || "",
+              title: t.title || "FluxDL Song",
+              uploader: t.uploader || "YouTube",
+              thumbnail: t.thumbnail || "",
+              mood: t.mood || t.detected_mood || "Normal Songs",
+              duration: t.duration || 0,
+              platform: t.platform || "youtube",
+            }, ...cur].slice(0, 150);
+        saveArr(LIKE_KEY, next);
+        return !exists;
+      },
+    };
+  })();
+
   function createMediaStudio(def) {
     const p = def.prefix;
+    const dockWrap = def.canSearch ? document.getElementById(`${p}-dock-wrap`) : null;
+    const suggestEl = def.canSearch ? document.getElementById(`${p}-suggest-list`) : null;
     const form = document.getElementById(`${p}-form`);
     const urlEl = document.getElementById(`${p}-url-input`);
     const clearBtn = document.getElementById(`btn-${p}-clear`);
@@ -353,7 +490,20 @@
       estBytes: 0,
       searchResults: [],
       searchQuery: "",
+      batchItems: [],
+      batchTitle: "",
+      suggestions: [],
+      activeSuggestIdx: -1,
+      suggestTimer: 0,
+      suggestSeq: 0,
     };
+
+    const batchBox = def.canSearch ? document.getElementById(`${p}-batch-box`) : null;
+    const batchInput = def.canSearch ? document.getElementById(`${p}-batch-input`) : null;
+    const batchWrap = def.canSearch ? document.getElementById(`${p}-batch-wrap`) : null;
+    const batchTitleEl = def.canSearch ? document.getElementById(`${p}-batch-title`) : null;
+    const batchListEl = def.canSearch ? document.getElementById(`${p}-batch-list`) : null;
+    const loadPlBtn = def.canSearch ? document.getElementById(`btn-${p}-load-playlist`) : null;
 
     const MOOD_NAMES = { sad: "Sad Songs", dj: "DJ Songs", normal: "Normal Songs" };
 
@@ -420,27 +570,68 @@
         searchResultsEl.innerHTML = "";
         return;
       }
-      if (searchQueryLabel) searchQueryLabel.textContent = `SEARCH RESULTS · "${st.searchQuery.toUpperCase()}"`;
+      if (searchQueryLabel) searchQueryLabel.textContent = `TOP MATCH AUTO-DETECTED · "${st.searchQuery.toUpperCase()}"`;
       searchResultsEl.innerHTML = st.searchResults.map((r, idx) => {
         const moodShort = (r.detected_mood || "Normal Songs").replace(" Songs", "").toUpperCase();
+        const isBest = Boolean(r.is_best_match || idx === 0);
+        const liked = FluxMusicPrefs.isLiked(r);
         return `
-          <div class="yt-search-row glass-panel" data-sidx="${idx}">
+          <div class="yt-search-row glass-panel ${isBest ? "best-match-row" : ""}" data-sidx="${idx}">
             <div class="yt-thumb-wrap">
               <img src="${escapeHtml(thumbSrc(r.thumbnail))}" alt="" loading="lazy" />
               <span class="yt-dur">${r.duration > 0 ? formatDuration(r.duration) : "YT"}</span>
             </div>
             <div class="yt-meta">
               <h3 title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</h3>
-              <p><span class="mood-chip">${escapeHtml(moodShort)}</span> ${escapeHtml(r.uploader)}</p>
+              <p>${isBest ? '<span class="best-match-badge">TOP MATCH</span>' : ""}<span class="mood-chip">${escapeHtml(moodShort)}</span> ${escapeHtml(r.uploader)}</p>
             </div>
             <div class="yt-search-actions">
+              <button class="neon-btn neon-primary compact" data-sact="play" data-sidx="${idx}" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play</span></span></button>
               <button class="neon-btn neon-outline compact" data-sact="mp3" data-sidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>MP3 · 320k</span></span></button>
               <button class="neon-btn neon-outline compact" data-sact="mp4" data-sidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>MP4 · HD</span></span></button>
+              <button class="neon-btn neon-ghost compact fav-btn ${liked ? "is-liked" : ""}" data-sact="fav" data-sidx="${idx}" type="button" title="Like song"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>${liked ? "&#9829;" : "&#9825;"}</span></span></button>
               <button class="neon-btn neon-ghost compact" data-sact="inspect" data-sidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Qualities</span></span></button>
             </div>
           </div>`;
       }).join("");
       searchWrap.hidden = false;
+      if (batchWrap) batchWrap.hidden = true;
+      if (placeholderEl) placeholderEl.hidden = true;
+      if (bodyEl) bodyEl.hidden = true;
+      if (loadingEl) loadingEl.hidden = true;
+    }
+
+    function renderBatchList() {
+      if (!batchWrap || !batchListEl) return;
+      if (!st.batchItems.length) {
+        batchWrap.hidden = true;
+        batchListEl.innerHTML = "";
+        return;
+      }
+      if (batchTitleEl) batchTitleEl.textContent = st.batchTitle || `BATCH QUEUE (${st.batchItems.length})`;
+      batchListEl.innerHTML = st.batchItems.map((r, idx) => {
+        const moodShort = (r.detected_mood || "Normal Songs").replace(" Songs", "").toUpperCase();
+        const liked = FluxMusicPrefs.isLiked(r);
+        return `
+          <div class="yt-search-row glass-panel" data-bidx="${idx}">
+            <div class="yt-thumb-wrap">
+              <img src="${escapeHtml(thumbSrc(r.thumbnail))}" alt="" loading="lazy" />
+              <span class="yt-dur">${r.duration > 0 ? formatDuration(r.duration) : (r.platform || "LINK").toUpperCase()}</span>
+            </div>
+            <div class="yt-meta">
+              <h3 title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</h3>
+              <p><span class="mood-chip">${escapeHtml(moodShort)}</span> ${escapeHtml(r.uploader || "FluxDL")}</p>
+            </div>
+            <div class="yt-search-actions">
+              <button class="neon-btn neon-primary compact" data-bact="play" data-bidx="${idx}" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play</span></span></button>
+              <button class="neon-btn neon-outline compact" data-bact="mp3" data-bidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>MP3</span></span></button>
+              <button class="neon-btn neon-ghost compact fav-btn ${liked ? "is-liked" : ""}" data-bact="fav" data-bidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>${liked ? "&#9829;" : "&#9825;"}</span></span></button>
+              <button class="neon-btn neon-ghost compact" data-bact="remove" data-bidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>×</span></span></button>
+            </div>
+          </div>`;
+      }).join("");
+      batchWrap.hidden = false;
+      if (searchWrap) searchWrap.hidden = true;
       if (placeholderEl) placeholderEl.hidden = true;
       if (bodyEl) bodyEl.hidden = true;
       if (loadingEl) loadingEl.hidden = true;
@@ -463,8 +654,97 @@
       }
     }
 
+    function hideSuggestions() {
+      st.activeSuggestIdx = -1;
+      if (suggestEl) {
+        suggestEl.hidden = true;
+        suggestEl.innerHTML = "";
+      }
+    }
+
+    function highlightSuggestionHtml(text, typed) {
+      const s = String(text || "");
+      const q = String(typed || "").trim();
+      const idx = q ? s.toLowerCase().indexOf(q.toLowerCase()) : -1;
+      if (idx < 0) return escapeHtml(s);
+      return (
+        escapeHtml(s.slice(0, idx)) +
+        `<strong>${escapeHtml(s.slice(idx, idx + q.length))}</strong>` +
+        escapeHtml(s.slice(idx + q.length))
+      );
+    }
+
+    function renderSuggestions(items, typedQuery, isHistory = false) {
+      if (!suggestEl) return;
+      st.suggestions = Array.isArray(items) ? items : [];
+      st.activeSuggestIdx = -1;
+      if (!st.suggestions.length) {
+        hideSuggestions();
+        return;
+      }
+      suggestEl.innerHTML = st.suggestions.map((text, idx) => `
+        <button class="yt-suggest-item" type="button" role="option" data-sug-idx="${idx}" aria-selected="false">
+          <span class="yt-suggest-left">
+            <svg class="yt-suggest-icon" viewBox="0 0 24 24" fill="none">
+              <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M16 16L20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <span class="yt-suggest-text">${isHistory ? escapeHtml(text) : highlightSuggestionHtml(text, typedQuery)}</span>
+          </span>
+          <span style="display:flex;align-items:center;gap:4px;">
+            <span class="yt-suggest-tag">${isHistory ? "Recent" : "Search"}</span>
+            ${isHistory ? `<span class="yt-suggest-del" data-hist-del="${escapeHtml(text)}" title="Remove">×</span>` : ""}
+          </span>
+        </button>
+      `).join("");
+      suggestEl.hidden = false;
+    }
+
+    function updateSuggestHighlight() {
+      if (!suggestEl) return;
+      suggestEl.querySelectorAll(".yt-suggest-item").forEach((el, idx) => {
+        const active = idx === st.activeSuggestIdx;
+        el.classList.toggle("active", active);
+        el.setAttribute("aria-selected", active ? "true" : "false");
+        if (active) el.scrollIntoView({ block: "nearest" });
+      });
+    }
+
+    async function fetchSuggestions(rawVal) {
+      if (!def.canSearch || !suggestEl) return;
+      const q = String(rawVal || "").trim();
+      if (q.length < 2 || /^https?:\/\//i.test(q) || detectPlatform(q)) {
+        st.suggestions = [];
+        hideSuggestions();
+        return;
+      }
+      const seq = ++st.suggestSeq;
+      try {
+        const res = await apiFetch(`/api/media/suggest?q=${encodeURIComponent(q)}&limit=8`);
+        if (seq !== st.suggestSeq) return;
+        const current = String(urlEl?.value || "").trim();
+        if (current.length < 2 || /^https?:\/\//i.test(current) || detectPlatform(current)) {
+          hideSuggestions();
+          return;
+        }
+        renderSuggestions(res?.suggestions || [], current);
+      } catch (_) {
+        if (seq === st.suggestSeq) hideSuggestions();
+      }
+    }
+
+    function selectSuggestion(idx) {
+      const picked = st.suggestions[idx];
+      if (!picked) return;
+      if (urlEl) urlEl.value = picked;
+      if (clearBtn) clearBtn.hidden = false;
+      hideSuggestions();
+      performSearch(picked);
+    }
+
     async function performSearch(rawQuery) {
       if (!def.canSearch) return;
+      hideSuggestions();
       const q = String(rawQuery || urlEl?.value || "").trim();
       if (!q || detectPlatform(q) || /^https?:\/\//i.test(q)) {
         urlEl?.focus();
@@ -491,6 +771,7 @@
         }
         st.searchQuery = res.query || q;
         st.searchResults = res.results;
+        FluxMusicPrefs.addHistory(st.searchQuery);
         renderSearchResults();
       } catch (_) {
         if (loadingEl) loadingEl.hidden = true;
@@ -499,7 +780,45 @@
       }
     }
 
-    async function startMediaJob(targetUrl, mediaFmt, quality, title, estBytes, songQuery = "") {
+    async function performBatchProbe(rawText) {
+      if (!def.canSearch) return;
+      hideSuggestions();
+      const cleaned = String(rawText || "").trim();
+      if (!cleaned) {
+        showToast("Paste a YouTube playlist URL or multi-line links first");
+        return;
+      }
+      if (placeholderEl) placeholderEl.hidden = true;
+      if (bodyEl) bodyEl.hidden = true;
+      if (searchWrap) searchWrap.hidden = true;
+      if (batchWrap) batchWrap.hidden = true;
+      if (loadingTextEl) loadingTextEl.textContent = "Loading Playlist / Multi-Links...";
+      if (loadingEl) loadingEl.hidden = false;
+
+      try {
+        const res = await apiFetch("/api/media/batch_probe", {
+          method: "POST",
+          body: JSON.stringify({ text: cleaned, cookies_txt: state.config.cookies_txt || "", limit: 35 }),
+        });
+        if (loadingEl) loadingEl.hidden = true;
+        if (!res?.ok || !Array.isArray(res.items) || !res.items.length) {
+          resetPreview(false);
+          showToast(res?.error || "Could not load playlist / bulk links");
+          return;
+        }
+        st.batchTitle = res.batch_title || "Playlist Queue";
+        st.batchItems = res.items;
+        if (batchBox) batchBox.hidden = true;
+        renderBatchList();
+        showToast(`Loaded ${res.items.length} items ready to Play or Download All`);
+      } catch (_) {
+        if (loadingEl) loadingEl.hidden = true;
+        resetPreview(false);
+        showToast("Playlist probe failed");
+      }
+    }
+
+    async function startMediaJob(targetUrl, mediaFmt, quality, title, estBytes, songQuery = "", thumbUrl = "") {
       window.Flux3D?.pulse?.();
       const res = await apiFetch("/api/media/download", {
         method: "POST",
@@ -513,6 +832,8 @@
           platform: def.platform,
           song_mood: st.mood,
           search_query: songQuery,
+          thumbnail_url: thumbUrl,
+          trim_intro: Boolean(state.config.trim_intro),
           auto_categorize: state.config.auto_categorize,
           media_folders: state.config.media_folders,
           song_mood_folders: state.config.song_mood_folders,
@@ -529,6 +850,7 @@
     }
 
     async function inspectUrl(rawUrl) {
+      if (def.canSearch) hideSuggestions();
       const cleaned = String(rawUrl || urlEl?.value || "").trim();
       if (!cleaned) {
         urlEl?.focus();
@@ -536,6 +858,10 @@
         return;
       }
       const detected = detectPlatform(cleaned);
+      if (def.canSearch && (/[\r\n]/.test(cleaned) || (!/\/watch/i.test(cleaned) && /[?&]list=/i.test(cleaned)))) {
+        performBatchProbe(cleaned);
+        return;
+      }
       if (detected && detected !== def.platform && studios[detected]) {
         switchView(detected);
         studios[detected].setAndInspect(cleaned);
@@ -582,6 +908,10 @@
 
         if (loadingEl) loadingEl.hidden = true;
         if (backSearchBtn) backSearchBtn.hidden = st.searchResults.length === 0;
+        if (loadPlBtn) {
+          loadPlBtn.hidden = !res.has_playlist;
+          loadPlBtn.dataset.plUrl = res.playlist_url || "";
+        }
         if (bodyEl) bodyEl.hidden = false;
         renderQualityGrid();
         window.requestAnimationFrame(syncFmtThumb);
@@ -592,9 +922,178 @@
     }
 
     urlEl?.addEventListener("input", () => {
-      if (clearBtn) clearBtn.hidden = urlEl.value.trim().length === 0;
+      const val = urlEl.value.trim();
+      if (clearBtn) clearBtn.hidden = val.length === 0;
+      if (def.canSearch && suggestEl) {
+        clearTimeout(st.suggestTimer);
+        if (val.length < 2 || /^https?:\/\//i.test(val) || detectPlatform(val)) {
+          st.suggestSeq++;
+          st.suggestions = [];
+          hideSuggestions();
+        } else {
+          st.suggestTimer = window.setTimeout(() => fetchSuggestions(val), 150);
+        }
+      }
     });
-    clearBtn?.addEventListener("click", () => resetPreview(true));
+
+    if (def.canSearch && suggestEl) {
+      urlEl?.addEventListener("focus", () => {
+        const val = urlEl.value.trim();
+        if (val.length < 2) {
+          const hist = FluxMusicPrefs.getHistory();
+          if (hist.length) renderSuggestions(hist, "", true);
+        } else if (!/^https?:\/\//i.test(val) && !detectPlatform(val)) {
+          if (st.suggestions.length) {
+            renderSuggestions(st.suggestions, val);
+          } else {
+            fetchSuggestions(val);
+          }
+        }
+      });
+
+      urlEl?.addEventListener("keydown", (e) => {
+        if (suggestEl.hidden || !st.suggestions.length) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          st.activeSuggestIdx = (st.activeSuggestIdx + 1) % st.suggestions.length;
+          updateSuggestHighlight();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          st.activeSuggestIdx = st.activeSuggestIdx <= 0 ? st.suggestions.length - 1 : st.activeSuggestIdx - 1;
+          updateSuggestHighlight();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          hideSuggestions();
+        } else if (e.key === "Enter" && st.activeSuggestIdx >= 0) {
+          e.preventDefault();
+          selectSuggestion(st.activeSuggestIdx);
+        }
+      });
+
+      suggestEl.addEventListener("mousedown", (e) => {
+        if (e.target.closest("[data-sug-idx]") || e.target.closest("[data-hist-del]")) e.preventDefault();
+      });
+
+      suggestEl.addEventListener("click", (e) => {
+        const del = e.target.closest("[data-hist-del]");
+        if (del) {
+          e.stopPropagation();
+          FluxMusicPrefs.removeHistory(del.dataset.histDel);
+          const hist = FluxMusicPrefs.getHistory();
+          if (hist.length) renderSuggestions(hist, "", true);
+          else hideSuggestions();
+          return;
+        }
+        const btn = e.target.closest("[data-sug-idx]");
+        if (!btn) return;
+        selectSuggestion(Number(btn.dataset.sugIdx));
+      });
+
+      document.addEventListener("pointerdown", (e) => {
+        if (dockWrap && !dockWrap.contains(e.target)) hideSuggestions();
+      });
+
+      document.getElementById("yt-trending-chips")?.addEventListener("click", (e) => {
+        const chip = e.target.closest("[data-q]");
+        if (chip) {
+          const q = chip.dataset.q || "";
+          if (urlEl) urlEl.value = q;
+          if (clearBtn) clearBtn.hidden = false;
+          performSearch(q);
+        }
+      });
+
+      document.getElementById("btn-yt-open-batch")?.addEventListener("click", () => {
+        if (batchBox) batchBox.hidden = !batchBox.hidden;
+        if (batchBox && !batchBox.hidden) batchInput?.focus();
+      });
+      document.getElementById("btn-yt-close-batch")?.addEventListener("click", () => {
+        if (batchBox) batchBox.hidden = true;
+      });
+      document.getElementById("btn-yt-parse-batch")?.addEventListener("click", () => performBatchProbe(batchInput?.value));
+      loadPlBtn?.addEventListener("click", () => {
+        if (loadPlBtn.dataset.plUrl) performBatchProbe(loadPlBtn.dataset.plUrl);
+      });
+
+      document.getElementById("btn-batch-clear")?.addEventListener("click", () => {
+        st.batchItems = [];
+        renderBatchList();
+        resetPreview(false);
+      });
+      document.getElementById("btn-batch-play-all")?.addEventListener("click", () => {
+        if (!st.batchItems.length) return;
+        const qList = st.batchItems.map((entry) => ({
+          url: entry.url,
+          title: entry.title,
+          uploader: entry.uploader,
+          thumbnail: entry.thumbnail,
+          mood: entry.detected_mood || "Normal Songs",
+          platform: entry.platform || "youtube",
+        }));
+        FluxPlayer.playOnline(qList[0], qList, 0);
+      });
+
+      async function queueAllBatch(mediaFmt) {
+        if (!st.batchItems.length) return;
+        showToast(`Queueing ${st.batchItems.length} ${mediaFmt.toUpperCase()} tracks...`);
+        const res = await apiFetch("/api/media/batch_download", {
+          method: "POST",
+          body: JSON.stringify({
+            items: st.batchItems,
+            media_type: mediaFmt,
+            quality: mediaFmt === "mp3" ? 320 : 1080,
+            threads: state.threads,
+            platform: "youtube",
+            song_mood: st.mood,
+            auto_categorize: state.config.auto_categorize,
+            media_folders: state.config.media_folders,
+            song_mood_folders: state.config.song_mood_folders,
+            trim_intro: Boolean(state.config.trim_intro),
+            cookies_txt: state.config.cookies_txt || "",
+          }),
+        });
+        if (res?.ok) {
+          showToast(`Queued ${res.queued} ${mediaFmt.toUpperCase()} tracks in parallel!`);
+          applySnapshot(await apiFetch(`/api/state?client=${encodeURIComponent(CLIENT_ID)}`));
+        } else {
+          showToast(res?.error || "Batch download failed");
+        }
+      }
+      document.getElementById("btn-batch-dl-mp3")?.addEventListener("click", () => queueAllBatch("mp3"));
+      document.getElementById("btn-batch-dl-mp4")?.addEventListener("click", () => queueAllBatch("mp4"));
+
+      batchListEl?.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-bact]");
+        if (!btn) return;
+        const idx = Number(btn.dataset.bidx);
+        const entry = st.batchItems[idx];
+        if (!entry) return;
+        const act = btn.dataset.bact;
+        if (act === "play") {
+          const qList = st.batchItems.map((x) => ({
+            url: x.url, title: x.title, uploader: x.uploader, thumbnail: x.thumbnail,
+            mood: x.detected_mood || "Normal Songs", platform: x.platform || "youtube",
+          }));
+          FluxPlayer.playOnline(qList[idx], qList, idx);
+        } else if (act === "mp3") {
+          startMediaJob(entry.url, "mp3", 320, entry.title, 0, "", entry.thumbnail || "");
+        } else if (act === "fav") {
+          const liked = FluxMusicPrefs.toggleLike(entry);
+          showToast(liked ? "Added to Liked Songs" : "Removed from Liked Songs");
+          renderBatchList();
+          renderLikedSongs();
+        } else if (act === "remove") {
+          st.batchItems.splice(idx, 1);
+          renderBatchList();
+        }
+      });
+    }
+
+    clearBtn?.addEventListener("click", () => {
+      st.suggestions = [];
+      hideSuggestions();
+      resetPreview(true);
+    });
     searchBtn?.addEventListener("click", () => performSearch(urlEl?.value));
     clearSearchBtn?.addEventListener("click", () => {
       st.searchResults = [];
@@ -607,11 +1106,23 @@
     searchResultsEl?.addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-sact]");
       if (!btn) return;
-      const entry = st.searchResults[Number(btn.dataset.sidx)];
+      const idx = Number(btn.dataset.sidx);
+      const entry = st.searchResults[idx];
       if (!entry) return;
       const act = btn.dataset.sact;
-      if (act === "mp3" || act === "mp4") {
-        startMediaJob(entry.url, act, act === "mp3" ? 320 : 1080, entry.title, 0, st.searchQuery);
+      if (act === "play") {
+        const qList = st.searchResults.map((x) => ({
+          url: x.url, title: x.title, uploader: x.uploader, thumbnail: x.thumbnail,
+          mood: x.detected_mood || "Normal Songs", platform: "youtube", searchQuery: st.searchQuery,
+        }));
+        FluxPlayer.playOnline(qList[idx], qList, idx);
+      } else if (act === "mp3" || act === "mp4") {
+        startMediaJob(entry.url, act, act === "mp3" ? 320 : 1080, entry.title, 0, st.searchQuery, entry.thumbnail || "");
+      } else if (act === "fav") {
+        const liked = FluxMusicPrefs.toggleLike(entry);
+        showToast(liked ? "Added to Liked Songs" : "Removed from Liked Songs");
+        renderSearchResults();
+        renderLikedSongs();
       } else {
         urlEl.value = entry.url;
         if (clearBtn) clearBtn.hidden = false;
@@ -666,6 +1177,20 @@
       renderQualityGrid();
     });
 
+    const playPreviewBtn = document.getElementById(`btn-${p}-play`);
+    playPreviewBtn?.addEventListener("click", () => {
+      if (!st.info) return;
+      FluxPlayer.playOnline({
+        url: st.info.url || st.url,
+        title: st.info.title || def.titleFallback,
+        uploader: st.info.uploader || def.uploaderFallback,
+        thumbnail: st.info.thumbnail || "",
+        mood: st.info.detected_mood || "Normal Songs",
+        platform: def.platform,
+        searchQuery: st.searchQuery,
+      });
+    });
+
     resetBtn?.addEventListener("click", () => resetPreview(true));
     startBtn?.addEventListener("click", () => {
       if (!st.info) return;
@@ -674,8 +1199,9 @@
       const q = st.quality;
       const title = st.info.title || def.titleFallback;
       const est = st.estBytes || 0;
+      const thumb = st.info.thumbnail || "";
       resetPreview(true);
-      startMediaJob(url, fmt, q, title, est, st.searchQuery);
+      startMediaJob(url, fmt, q, title, est, st.searchQuery, thumb);
     });
 
     updateFormatLabels();
@@ -924,6 +1450,68 @@
     return { pct, isDone, isActive, isProbing, sizeText: total > 0 ? `${formatBytes(done)} / ${formatBytes(total)}` : formatBytes(done), speedLabel, subLeft, subRight };
   }
 
+  const CAN_NATIVE_SHARE = typeof navigator.canShare === "function" && typeof navigator.share === "function";
+
+  function triggerBrowserSave(href, filename) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function saveCompletedJobToAppVault(t) {
+    if (!t || (t.media_type !== "mp3" && t.ext !== "MP3")) {
+      showToast("Only MP3 songs can be saved inside App Vault; videos & files save to Device.");
+      return;
+    }
+    const url = t.download_url || `/api/jobs/${encodeURIComponent(t.id)}/file?client=${encodeURIComponent(CLIENT_ID)}`;
+    showToast(`Saving "${t.name}" inside App...`);
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const moodName = (t.folder_rel || "").includes("/") ? t.folder_rel.split("/").pop() : "Normal Songs";
+      await FluxAudioVault.putSong({
+        id: t.id,
+        name: t.name,
+        title: t.name.replace(/\s*\(\d+kbps\)\.mp3$/i, ""),
+        uploader: t.host || "FluxDL",
+        mood: moodName,
+        url: t.url,
+        size: blob.size || t.total_bytes || 0,
+        blob,
+        created_at: Date.now(),
+      });
+      await renderInAppSongs();
+      showToast(`Saved "${t.name}" inside App Offline Library!`);
+    } catch (err) {
+      showToast(`Could not save inside app: ${err?.message || "network error"}`);
+    }
+  }
+
+  async function shareToDeviceGalleryOrApp(t) {
+    const url = t.download_url || `/api/jobs/${encodeURIComponent(t.id)}/file?client=${encodeURIComponent(CLIENT_ID)}`;
+    showToast("Preparing file for Gallery / Share sheet...");
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const mime = t.ext === "MP4" ? "video/mp4" : (t.ext === "MP3" ? "audio/mpeg" : (blob.type || "application/octet-stream"));
+      const file = new File([blob], t.name, { type: mime });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: t.name });
+      } else {
+        triggerBrowserSave(url, t.name);
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") {
+        triggerBrowserSave(url, t.name);
+      }
+    }
+  }
+
   function renderListInto(el, items, emptyTitle, emptySub) {
     if (!el) return;
     if (!items.length) {
@@ -933,15 +1521,29 @@
     el.innerHTML = items.map((t) => {
       const d = computeDisplay(t);
       const saveHref = t.download_url || `/api/jobs/${encodeURIComponent(t.id)}/file?client=${encodeURIComponent(CLIENT_ID)}`;
-      const actionHtml = d.isDone
-        ? `<a class="neon-btn neon-primary compact" href="${escapeHtml(saveHref)}" download="${escapeHtml(t.name)}">
-             <span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span>
-             <span class="btn-content"><span>Save ${escapeHtml(t.ext || "File")}</span></span>
-           </a>`
-        : `<button class="neon-btn ${(d.isActive || d.isProbing) ? "neon-ghost" : "neon-outline"} compact" data-act="${(d.isActive || d.isProbing) ? "pause" : "resume"}" data-id="${t.id}" type="button">
+      const isMp3 = t.media_type === "mp3" || t.ext === "MP3";
+      let actionHtml = "";
+      if (d.isDone) {
+        const playBtn = isMp3
+          ? `<button class="neon-btn neon-outline compact" data-act="play" data-id="${t.id}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play</span></span></button>
+             <button class="neon-btn neon-ghost compact" data-act="save-app" data-id="${t.id}" type="button" title="Save MP3 inside App for offline play"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Save in App</span></span></button>`
+          : "";
+        const shareBtn = (IS_IOS || IS_ANDROID || CAN_NATIVE_SHARE)
+          ? `<button class="neon-btn neon-outline compact" data-act="share" data-id="${t.id}" type="button" title="Save to Photos/Gallery or Share"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>${t.ext === "MP4" && IS_IOS ? "Save Photos" : "Share"}</span></span></button>`
+          : "";
+        actionHtml = `
+          ${playBtn}
+          ${shareBtn}
+          <a class="neon-btn neon-primary compact" href="${escapeHtml(saveHref)}" download="${escapeHtml(t.name)}">
+            <span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span>
+            <span class="btn-content"><span>Save ${escapeHtml(t.ext || "File")}</span></span>
+          </a>`;
+      } else {
+        actionHtml = `<button class="neon-btn ${(d.isActive || d.isProbing) ? "neon-ghost" : "neon-outline"} compact" data-act="${(d.isActive || d.isProbing) ? "pause" : "resume"}" data-id="${t.id}" type="button">
              <span class="btn-bg"></span><span class="btn-border"></span>
              <span class="btn-content"><span>${(d.isActive || d.isProbing) ? "Pause" : "Resume"}</span></span>
            </button>`;
+      }
 
       return `
         <article class="transfer-card glass-panel state-${t.status}" data-id="${t.id}">
@@ -1020,6 +1622,19 @@
       if (!btn) return;
       const id = btn.dataset.id;
       const act = btn.dataset.act;
+      const item = state.transfers.find((x) => x.id === id);
+      if (act === "play" && item) {
+        FluxPlayer.playDoneMp3(item);
+        return;
+      }
+      if (act === "save-app" && item) {
+        await saveCompletedJobToAppVault(item);
+        return;
+      }
+      if (act === "share" && item) {
+        await shareToDeviceGalleryOrApp(item);
+        return;
+      }
       if (act === "pause") await apiFetch(`/api/jobs/${encodeURIComponent(id)}/pause`, { method: "POST" });
       else if (act === "resume") await apiFetch(`/api/jobs/${encodeURIComponent(id)}/resume`, { method: "POST" });
       else if (act === "remove") {
@@ -1030,6 +1645,498 @@
     });
   }
   [transferListEl, ytTransferListEl, igTransferListEl, pinTransferListEl].forEach(bindListActions);
+
+  // ========================================================================
+  // Built-in Online/Offline Audio Player & In-App MP3 Library UI
+  // ========================================================================
+  const inAppSongsListEl = document.getElementById("inapp-songs-list");
+  const inAppSongsCountEl = document.getElementById("inapp-songs-count");
+  const likedSongsListEl = document.getElementById("liked-songs-list");
+  const likedSongsCountEl = document.getElementById("liked-songs-count");
+
+  function renderLikedSongs() {
+    if (!likedSongsListEl) return;
+    const likes = FluxMusicPrefs.getLikes();
+    if (likedSongsCountEl) likedSongsCountEl.textContent = `${likes.length} LIKED`;
+    if (!likes.length) {
+      likedSongsListEl.innerHTML = `<div class="empty-state glass-panel"><h3>No Liked Songs yet</h3><p>Tap the Heart icon on any song in YT Search, Playlist, or Player bar.</p></div>`;
+      return;
+    }
+    likedSongsListEl.innerHTML = likes.map((s, idx) => `
+      <article class="transfer-card glass-panel state-done" data-lidx="${idx}">
+        <div class="file-glyph">&#9829;</div>
+        <div class="transfer-body">
+          <div class="transfer-top">
+            <div class="file-title-wrap">
+              <span class="file-name" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
+              <span class="mood-chip">${escapeHtml((s.mood || "Normal").replace(" Songs", "").toUpperCase())}</span>
+            </div>
+          </div>
+          <div class="transfer-sub"><span>${escapeHtml(s.uploader || "YouTube")}</span><span>Liked Track</span></div>
+        </div>
+        <div class="transfer-actions">
+          <button class="neon-btn neon-primary compact" data-lact="play" data-lidx="${idx}" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play</span></span></button>
+          <button class="neon-btn neon-outline compact" data-lact="mp3" data-lidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>MP3</span></span></button>
+          <button class="neon-btn neon-ghost compact fav-btn is-liked" data-lact="unfav" data-lidx="${idx}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>&#9829;</span></span></button>
+        </div>
+      </article>`).join("");
+  }
+
+  likedSongsListEl?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-lact]");
+    if (!btn) return;
+    const likes = FluxMusicPrefs.getLikes();
+    const idx = Number(btn.dataset.lidx);
+    const track = likes[idx];
+    if (!track) return;
+    const act = btn.dataset.lact;
+    if (act === "play") {
+      FluxPlayer.playOnline(track, likes, idx);
+    } else if (act === "mp3") {
+      showToast(`Queueing "${track.title}" (320kbps MP3)...`);
+      await apiFetch("/api/media/download", {
+        method: "POST",
+        body: JSON.stringify({
+          url: track.url, media_type: "mp3", quality: 320, title: track.title, threads: state.threads,
+          platform: track.platform || "youtube", song_mood: "auto", thumbnail_url: track.thumbnail || "",
+          trim_intro: Boolean(state.config.trim_intro), auto_categorize: state.config.auto_categorize,
+          media_folders: state.config.media_folders, song_mood_folders: state.config.song_mood_folders,
+          cookies_txt: state.config.cookies_txt || "",
+        }),
+      });
+      applySnapshot(await apiFetch(`/api/state?client=${encodeURIComponent(CLIENT_ID)}`));
+    } else if (act === "unfav") {
+      FluxMusicPrefs.toggleLike(track);
+      renderLikedSongs();
+    }
+  });
+
+  document.getElementById("btn-play-all-liked")?.addEventListener("click", () => {
+    const likes = FluxMusicPrefs.getLikes();
+    if (!likes.length) { showToast("Like some songs first"); return; }
+    FluxPlayer.playOnline(likes[0], likes, 0);
+  });
+
+  let cachedVaultSongs = [];
+
+  async function renderInAppSongs() {
+    if (!inAppSongsListEl) return;
+    const songs = await FluxAudioVault.listSongs();
+    cachedVaultSongs = songs;
+    if (inAppSongsCountEl) {
+      inAppSongsCountEl.textContent = `${songs.length} SONG${songs.length === 1 ? "" : "S"} SAVED`;
+    }
+    if (!songs.length) {
+      inAppSongsListEl.innerHTML = `<div class="empty-state glass-panel"><h3>No offline MP3 songs in App yet</h3><p>Tap Play on any song and hit <strong>Save in App</strong> (only MP3 songs save in-app; videos &amp; files go to device).</p></div>`;
+      return;
+    }
+    inAppSongsListEl.innerHTML = songs.map((s) => `
+      <article class="transfer-card glass-panel state-done" data-vid="${escapeHtml(s.id)}">
+        <div class="file-glyph">MP3</div>
+        <div class="transfer-body">
+          <div class="transfer-top">
+            <div class="file-title-wrap">
+              <span class="file-name" title="${escapeHtml(s.name)}">${escapeHtml(s.title || s.name)}</span>
+              <span class="mood-chip">${escapeHtml((s.mood || "Normal").replace(" Songs", "").toUpperCase())}</span>
+            </div>
+            <div class="transfer-stats">
+              <span>${formatBytes(s.size)}</span>
+              <span class="speed-badge">Offline Ready</span>
+            </div>
+          </div>
+          <div class="transfer-sub"><span>${escapeHtml(s.uploader || "FluxDL Vault")} · Folder: Songs/${escapeHtml(s.mood || "Normal Songs")}/</span><span>In-App MP3</span></div>
+        </div>
+        <div class="transfer-actions">
+          <button class="neon-btn neon-outline compact" data-vact="play" data-vid="${escapeHtml(s.id)}" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play</span></span></button>
+          <button class="neon-btn neon-primary compact" data-vact="export" data-vid="${escapeHtml(s.id)}" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Save Device</span></span></button>
+          <button class="neon-btn neon-ghost neon-icon" data-vact="del" data-vid="${escapeHtml(s.id)}" type="button" title="Delete from App"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M7 7L17 17M17 7L7 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span></button>
+        </div>
+      </article>`).join("");
+  }
+
+  document.getElementById("btn-play-all-vault")?.addEventListener("click", () => {
+    if (!cachedVaultSongs.length) { showToast("No offline MP3 songs saved yet"); return; }
+    const qList = cachedVaultSongs.map((s) => ({
+      title: s.title || s.name, uploader: s.uploader || "Offline App Library",
+      mood: s.mood || "Saved MP3", name: s.name, blob: s.blob, isVault: true,
+    }));
+    FluxPlayer.playVaultSong(cachedVaultSongs[0], qList, 0);
+  });
+
+  inAppSongsListEl?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-vact]");
+    if (!btn) return;
+    const vid = btn.dataset.vid;
+    const act = btn.dataset.vact;
+    const song = await FluxAudioVault.getSong(vid);
+    if (!song) return;
+    if (act === "play") {
+      const qList = cachedVaultSongs.map((s) => ({
+        title: s.title || s.name, uploader: s.uploader || "Offline App Library",
+        mood: s.mood || "Saved MP3", name: s.name, blob: s.blob, isVault: true,
+      }));
+      const idx = Math.max(0, cachedVaultSongs.findIndex((s) => s.id === vid));
+      FluxPlayer.playVaultSong(song, qList, idx);
+    } else if (act === "export") {
+      const objUrl = URL.createObjectURL(song.blob);
+      triggerBrowserSave(objUrl, song.name);
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    } else if (act === "del") {
+      await FluxAudioVault.deleteSong(vid);
+      await renderInAppSongs();
+      showToast("Removed from App Songs library");
+    }
+  });
+
+  const FluxPlayer = (() => {
+    const bar = document.getElementById("flux-audio-player");
+    const audio = document.getElementById("flux-audio-el");
+    const thumbEl = document.getElementById("player-thumb");
+    const titleEl = document.getElementById("player-title");
+    const subEl = document.getElementById("player-sub");
+    const shuffleBtn = document.getElementById("btn-player-shuffle");
+    const prevBtn = document.getElementById("btn-player-prev");
+    const toggleBtn = document.getElementById("btn-player-toggle");
+    const toggleLabel = document.getElementById("player-toggle-label");
+    const nextBtn = document.getElementById("btn-player-next");
+    const repeatBtn = document.getElementById("btn-player-repeat");
+    const repeatLabel = document.getElementById("player-repeat-label");
+    const speedBtn = document.getElementById("btn-player-speed");
+    const speedLabel = document.getElementById("player-speed-label");
+    const eqSelect = document.getElementById("player-eq-select");
+    const favBtn = document.getElementById("btn-player-fav");
+    const seekEl = document.getElementById("player-seek");
+    const timeEl = document.getElementById("player-time");
+    const saveAppBtn = document.getElementById("btn-player-save-app");
+    const dlMp3Btn = document.getElementById("btn-player-dl-mp3");
+    const closeBtn = document.getElementById("btn-player-close");
+
+    let currentTrack = null;
+    let activeObjectUrl = "";
+    let queue = [];
+    let queueIdx = -1;
+    let shuffleOn = false;
+    let repeatMode = "off"; // off | all | one
+    const SPEEDS = [1.0, 1.25, 1.5, 0.75];
+    let speedIdx = 0;
+
+    // Lazy WebAudio 3-Band EQ (initialized only when non-flat preset selected)
+    let eqNodes = null;
+    const EQ_PRESETS = {
+      flat: [0, 0, 0],
+      bass: [8, 0, 1],
+      dj: [7, -2, 6],
+      vocal: [-3, 6, 2],
+      lofi: [3, -3, -8],
+    };
+
+    function applyEqPreset(presetKey) {
+      const gains = EQ_PRESETS[presetKey] || EQ_PRESETS.flat;
+      if (!eqNodes && presetKey === "flat") return;
+      try {
+        if (!eqNodes && audio) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          const ctx = new AC();
+          const src = ctx.createMediaElementSource(audio);
+          const low = ctx.createBiquadFilter(); low.type = "lowshelf"; low.frequency.value = 110;
+          const mid = ctx.createBiquadFilter(); mid.type = "peaking"; mid.frequency.value = 1000; mid.Q.value = 0.9;
+          const high = ctx.createBiquadFilter(); high.type = "highshelf"; high.frequency.value = 6500;
+          src.connect(low); low.connect(mid); mid.connect(high); high.connect(ctx.destination);
+          eqNodes = { ctx, low, mid, high };
+        }
+        if (eqNodes) {
+          if (eqNodes.ctx.state === "suspended") eqNodes.ctx.resume().catch(() => {});
+          eqNodes.low.gain.value = gains[0];
+          eqNodes.mid.gain.value = gains[1];
+          eqNodes.high.gain.value = gains[2];
+        }
+      } catch (_) {}
+    }
+
+    function syncFavBtn() {
+      if (!favBtn) return;
+      const liked = currentTrack ? FluxMusicPrefs.isLiked(currentTrack) : false;
+      favBtn.classList.toggle("is-liked", liked);
+      const sp = favBtn.querySelector("span > span");
+      if (sp) sp.innerHTML = liked ? "&#9829;" : "&#9825;";
+    }
+
+    function updateMediaSession(track) {
+      if (!("mediaSession" in navigator) || !track) return;
+      try {
+        const artworkUrl = track.thumbnail ? thumbSrc(track.thumbnail) : "/static/icon-512.png";
+        navigator.mediaSession.metadata = new window.MediaMetadata({
+          title: track.title || "FluxDL Song",
+          artist: track.uploader || "FluxDL",
+          album: track.mood || "FluxDL Studio",
+          artwork: [{ src: artworkUrl, sizes: "512x512", type: "image/png" }],
+        });
+        navigator.mediaSession.setActionHandler("play", () => audio?.play().catch(() => {}));
+        navigator.mediaSession.setActionHandler("pause", () => audio?.pause());
+        navigator.mediaSession.setActionHandler("previoustrack", () => playPrev());
+        navigator.mediaSession.setActionHandler("nexttrack", () => playNext(true));
+        navigator.mediaSession.setActionHandler("seekto", (d) => {
+          if (audio && Number.isFinite(d.seekTime) && Number.isFinite(audio.duration)) {
+            audio.currentTime = d.seekTime;
+          }
+        });
+      } catch (_) {}
+    }
+
+    function revokeObj() {
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+        activeObjectUrl = "";
+      }
+    }
+
+    function showBar(track) {
+      currentTrack = track;
+      if (titleEl) titleEl.textContent = track.title || "FluxDL Song";
+      if (subEl) subEl.textContent = `${track.uploader || "FluxDL"} · ${track.mood || "Music"}`;
+      if (thumbEl) thumbEl.src = track.thumbnail ? thumbSrc(track.thumbnail) : "/static/icon.svg";
+      if (saveAppBtn) saveAppBtn.disabled = Boolean(track.isVault);
+      if (bar) bar.hidden = false;
+      document.body.classList.add("has-player");
+      syncFavBtn();
+      updateMediaSession(track);
+    }
+
+    async function queueMp3Action(saveIntoAppOnly) {
+      if (!currentTrack) return;
+      if (currentTrack.isVault && currentTrack.blob) {
+        if (!saveIntoAppOnly) {
+          const obj = URL.createObjectURL(currentTrack.blob);
+          triggerBrowserSave(obj, currentTrack.name || `${currentTrack.title}.mp3`);
+          window.setTimeout(() => URL.revokeObjectURL(obj), 5000);
+        }
+        return;
+      }
+      if (currentTrack.jobItem) {
+        if (saveIntoAppOnly) {
+          await saveCompletedJobToAppVault(currentTrack.jobItem);
+        } else {
+          const href = currentTrack.jobItem.download_url || `/api/jobs/${encodeURIComponent(currentTrack.jobItem.id)}/file?client=${encodeURIComponent(CLIENT_ID)}`;
+          triggerBrowserSave(href, currentTrack.jobItem.name);
+        }
+        return;
+      }
+      if (!currentTrack.url) return;
+      showToast(saveIntoAppOnly ? "Preparing MP3 to save inside App..." : "Downloading MP3 (320kbps) to device...");
+      const res = await apiFetch("/api/media/download", {
+        method: "POST",
+        body: JSON.stringify({
+          url: currentTrack.url,
+          media_type: "mp3",
+          quality: 320,
+          title: currentTrack.title || "",
+          threads: state.threads,
+          platform: currentTrack.platform || detectPlatform(currentTrack.url) || "youtube",
+          song_mood: "auto",
+          search_query: currentTrack.searchQuery || "",
+          thumbnail_url: currentTrack.thumbnail || "",
+          trim_intro: Boolean(state.config.trim_intro),
+          auto_categorize: state.config.auto_categorize,
+          media_folders: state.config.media_folders,
+          song_mood_folders: state.config.song_mood_folders,
+          cookies_txt: state.config.cookies_txt || "",
+        }),
+      });
+      if (!res?.ok || !res.item?.id) {
+        showToast(res?.error || "Could not start MP3 download");
+        return;
+      }
+      if (saveIntoAppOnly) state.pendingSaveInAppIds.add(res.item.id);
+      else state.knownPendingIds.add(res.item.id);
+      applySnapshot(await apiFetch(`/api/state?client=${encodeURIComponent(CLIENT_ID)}`));
+    }
+
+    function playTrackEntry(entry) {
+      if (!entry) return;
+      if (entry.isVault && entry.blob) {
+        api.playVaultSong(entry, queue, queueIdx);
+      } else if (entry.jobItem) {
+        api.playDoneMp3(entry.jobItem, queue, queueIdx);
+      } else {
+        api.playOnline(entry, queue, queueIdx);
+      }
+    }
+
+    function playNext(manual = false) {
+      if (!queue.length) return;
+      if (shuffleOn && queue.length > 1) {
+        let next = queueIdx;
+        while (next === queueIdx) next = Math.floor(Math.random() * queue.length);
+        queueIdx = next;
+        playTrackEntry(queue[queueIdx]);
+        return;
+      }
+      const next = queueIdx + 1;
+      if (next < queue.length) {
+        queueIdx = next;
+        playTrackEntry(queue[queueIdx]);
+      } else if (repeatMode === "all" || manual) {
+        queueIdx = 0;
+        playTrackEntry(queue[0]);
+      }
+    }
+
+    function playPrev() {
+      if (!queue.length) return;
+      if (audio && audio.currentTime > 4) {
+        audio.currentTime = 0;
+        return;
+      }
+      queueIdx = queueIdx > 0 ? queueIdx - 1 : queue.length - 1;
+      playTrackEntry(queue[queueIdx]);
+    }
+
+    shuffleBtn?.addEventListener("click", () => {
+      shuffleOn = !shuffleOn;
+      shuffleBtn.classList.toggle("is-on", shuffleOn);
+      showToast(shuffleOn ? "Shuffle ON" : "Shuffle OFF");
+    });
+    prevBtn?.addEventListener("click", playPrev);
+    nextBtn?.addEventListener("click", () => playNext(true));
+    repeatBtn?.addEventListener("click", () => {
+      repeatMode = repeatMode === "off" ? "all" : (repeatMode === "all" ? "one" : "off");
+      repeatBtn.classList.toggle("is-on", repeatMode !== "off");
+      if (repeatLabel) repeatLabel.textContent = repeatMode === "one" ? "Loop 1" : (repeatMode === "all" ? "Loop All" : "Loop");
+    });
+    speedBtn?.addEventListener("click", () => {
+      speedIdx = (speedIdx + 1) % SPEEDS.length;
+      const rate = SPEEDS[speedIdx];
+      if (audio) audio.playbackRate = rate;
+      if (speedLabel) speedLabel.textContent = `${rate}x`;
+    });
+    eqSelect?.addEventListener("change", () => {
+      applyEqPreset(eqSelect.value);
+      showToast(`Audio EQ: ${eqSelect.options[eqSelect.selectedIndex]?.text || eqSelect.value}`);
+    });
+    favBtn?.addEventListener("click", () => {
+      if (!currentTrack) return;
+      const liked = FluxMusicPrefs.toggleLike(currentTrack);
+      syncFavBtn();
+      renderLikedSongs();
+      showToast(liked ? "Added to Liked Songs" : "Removed from Liked Songs");
+    });
+
+    toggleBtn?.addEventListener("click", () => {
+      if (!audio) return;
+      if (eqNodes?.ctx?.state === "suspended") eqNodes.ctx.resume().catch(() => {});
+      if (audio.paused) audio.play().catch(() => {});
+      else audio.pause();
+    });
+
+    seekEl?.addEventListener("input", () => {
+      if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+        audio.currentTime = (Number(seekEl.value) / 100) * audio.duration;
+      }
+    });
+
+    audio?.addEventListener("play", () => { if (toggleLabel) toggleLabel.textContent = "Pause"; });
+    audio?.addEventListener("pause", () => { if (toggleLabel) toggleLabel.textContent = "Play"; });
+    audio?.addEventListener("ended", () => {
+      if (repeatMode === "one" && audio) {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
+      } else {
+        playNext(false);
+      }
+    });
+    audio?.addEventListener("timeupdate", () => {
+      if (!audio) return;
+      const cur = audio.currentTime || 0;
+      const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+      if (seekEl && dur > 0) seekEl.value = String((cur / dur) * 100);
+      if (timeEl) timeEl.textContent = `${formatDuration(cur)} / ${formatDuration(dur)}`;
+    });
+    audio?.addEventListener("error", () => {
+      if (currentTrack) showToast("Audio stream error — check cookies or link");
+    });
+
+    saveAppBtn?.addEventListener("click", () => queueMp3Action(true));
+    dlMp3Btn?.addEventListener("click", () => queueMp3Action(false));
+    closeBtn?.addEventListener("click", () => {
+      if (audio) { audio.pause(); audio.removeAttribute("src"); }
+      revokeObj();
+      currentTrack = null;
+      if (bar) bar.hidden = true;
+      document.body.classList.remove("has-player");
+    });
+
+    const api = {
+      async playOnline(track, trackQueue = null, idx = 0) {
+        if (Array.isArray(trackQueue) && trackQueue.length) {
+          queue = trackQueue;
+          queueIdx = Math.max(0, Math.min(idx, trackQueue.length - 1));
+        }
+        revokeObj();
+        showBar(track);
+        if (toggleLabel) toggleLabel.textContent = "Loading...";
+        const res = await apiFetch("/api/media/play_session", {
+          method: "POST",
+          body: JSON.stringify({ url: track.url, cookies_txt: state.config.cookies_txt || "" }),
+        });
+        if (!res?.ok || !res.stream_path) {
+          if (toggleLabel) toggleLabel.textContent = "Play";
+          showToast(res?.error || "Could not load online audio stream");
+          return;
+        }
+        currentTrack = Object.assign({}, track, {
+          title: res.title || track.title,
+          uploader: res.uploader || track.uploader,
+          thumbnail: res.thumbnail || track.thumbnail,
+          mood: res.detected_mood || track.mood,
+        });
+        showBar(currentTrack);
+        audio.src = res.stream_path;
+        audio.playbackRate = SPEEDS[speedIdx];
+        audio.play().catch(() => {
+          if (toggleLabel) toggleLabel.textContent = "Play";
+          showToast("Tap Play on player bar to start audio");
+        });
+      },
+      playDoneMp3(item, trackQueue = null, idx = 0) {
+        if (Array.isArray(trackQueue) && trackQueue.length) {
+          queue = trackQueue;
+          queueIdx = Math.max(0, Math.min(idx, trackQueue.length - 1));
+        }
+        revokeObj();
+        showBar({
+          title: item.name,
+          uploader: item.host || "FluxDL",
+          mood: (item.folder_rel || "").split("/").pop() || "Music",
+          url: item.url,
+          jobItem: item,
+        });
+        audio.src = item.download_url || `/api/jobs/${encodeURIComponent(item.id)}/file?client=${encodeURIComponent(CLIENT_ID)}`;
+        audio.playbackRate = SPEEDS[speedIdx];
+        audio.play().catch(() => {});
+      },
+      playVaultSong(song, trackQueue = null, idx = 0) {
+        if (Array.isArray(trackQueue) && trackQueue.length) {
+          queue = trackQueue;
+          queueIdx = Math.max(0, Math.min(idx, trackQueue.length - 1));
+        }
+        revokeObj();
+        activeObjectUrl = URL.createObjectURL(song.blob);
+        showBar({
+          title: song.title || song.name,
+          uploader: song.uploader || "Offline App Library",
+          mood: song.mood || "Saved MP3",
+          name: song.name,
+          blob: song.blob,
+          isVault: true,
+        });
+        audio.src = activeObjectUrl;
+        audio.playbackRate = SPEEDS[speedIdx];
+        audio.play().catch(() => {});
+      },
+    };
+    return api;
+  })();
 
   // ========================================================================
   // Telemetry & Speed Lab
@@ -1120,17 +2227,19 @@
     if (!snap) return;
     if (Array.isArray(snap.items)) {
       snap.items.forEach((it) => {
-        if (it.status === "done" && state.knownPendingIds.has(it.id) && !state.autoSavedIds.has(it.id)) {
+        if (it.status === "done" && state.pendingSaveInAppIds.has(it.id)) {
+          state.pendingSaveInAppIds.delete(it.id);
+          state.autoSavedIds.add(it.id);
+          saveCompletedJobToAppVault(it);
+        } else if (it.status === "done" && state.knownPendingIds.has(it.id) && !state.autoSavedIds.has(it.id)) {
           state.autoSavedIds.add(it.id);
           state.knownPendingIds.delete(it.id);
           showToast(`${it.name} ready — tap Save (auto-saving)`);
           if (!IS_IOS) {
-            const a = document.createElement("a");
-            a.href = it.download_url || `/api/jobs/${encodeURIComponent(it.id)}/file?client=${encodeURIComponent(CLIENT_ID)}`;
-            a.download = it.name;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
+            triggerBrowserSave(
+              it.download_url || `/api/jobs/${encodeURIComponent(it.id)}/file?client=${encodeURIComponent(CLIENT_ID)}`,
+              it.name
+            );
           }
         }
       });
@@ -1231,6 +2340,8 @@
     });
     syncCookiesUi();
     applyTheme(c.theme, false);
+    renderLikedSongs();
+    renderInAppSongs();
     window.requestAnimationFrame(syncAllIndicators);
 
     if (window.EventSource) {

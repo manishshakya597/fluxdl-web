@@ -951,6 +951,91 @@ body.multicolor .brand-name {
   padding-top: 4px;
 }
 
+.yt-search-dock-wrap {
+  position: relative;
+  z-index: 25;
+}
+
+.yt-suggest-box {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 35;
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: rgba(9, 13, 22, 0.94);
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72), 0 0 24px rgba(var(--accent-rgb), 0.14);
+}
+
+.yt-suggest-box[hidden] {
+  display: none;
+}
+
+.yt-suggest-item {
+  width: 100%;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.yt-suggest-item:hover,
+.yt-suggest-item.active {
+  background: rgba(var(--accent-rgb), 0.14);
+  border-color: rgba(var(--accent-rgb), 0.35);
+}
+
+.yt-suggest-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.yt-suggest-icon {
+  color: var(--accent);
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.yt-suggest-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.yt-suggest-text strong {
+  color: #fff;
+  font-weight: 700;
+}
+
+.yt-suggest-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
 .yt-search-results {
   display: flex;
   flex-direction: column;
@@ -963,6 +1048,25 @@ body.multicolor .brand-name {
   grid-template-columns: 112px minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
+}
+
+.yt-search-row.best-match-row {
+  border-color: rgba(var(--accent-rgb), 0.56);
+  background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.14), rgba(var(--accent2-rgb), 0.08));
+  box-shadow: 0 10px 26px rgba(var(--accent-rgb), 0.12);
+}
+
+.best-match-badge {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 99px;
+  color: #041016;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  margin-right: 4px;
 }
 
 .yt-search-row .yt-thumb-wrap { width: 112px; height: 64px; }
@@ -1264,5 +1368,190 @@ body.multicolor .brand-name {
     font-weight: 800;
     display: grid;
     place-items: center;
+  }
+}
+
+/* ==========================================================================
+   Floating Built-In Song Player Bar (PC, Android & iOS Safari)
+   ========================================================================== */
+body.has-player .main-stage {
+  padding-bottom: 108px;
+}
+
+.flux-player-bar {
+  position: fixed;
+  left: 244px;
+  right: 18px;
+  bottom: 14px;
+  z-index: 48;
+  padding: 10px 14px;
+  display: grid;
+  grid-template-columns: minmax(180px, 1.1fr) minmax(200px, 1.3fr) auto;
+  align-items: center;
+  gap: 14px;
+  border-color: rgba(var(--accent-rgb), 0.35);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), 0 0 28px rgba(var(--accent-rgb), 0.14);
+}
+
+.player-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.player-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.player-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.player-meta strong {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-center {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.player-transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.player-seek-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.player-seek {
+  flex: 1;
+  min-width: 70px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.player-eq-select {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid rgba(var(--accent-rgb), 0.32);
+  border-radius: 9px;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.player-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.neon-btn.is-on,
+.fav-btn.is-liked {
+  border-color: rgba(var(--accent-rgb), 0.68) !important;
+  color: var(--accent) !important;
+  background: rgba(var(--accent-rgb), 0.14);
+}
+
+.fav-btn.is-liked {
+  color: #ff4f87 !important;
+  border-color: rgba(255, 79, 135, 0.55) !important;
+  background: rgba(255, 79, 135, 0.14);
+}
+
+.trending-chips {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.trend-chip {
+  padding: 5px 11px;
+  border-radius: 99px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: rgba(12, 18, 30, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  cursor: pointer;
+  transition: border-color 0.18s ease, color 0.18s ease, transform 0.16s ease;
+}
+
+.trend-chip:hover {
+  color: #fff;
+  border-color: rgba(var(--accent-rgb), 0.5);
+  transform: translateY(-1px);
+}
+
+.trend-chip-accent {
+  color: var(--accent);
+  border-color: rgba(var(--accent-rgb), 0.36);
+  background: rgba(var(--accent-rgb), 0.1);
+}
+
+.batch-paste-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(8, 12, 22, 0.75);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
+}
+
+.batch-paste-box[hidden],
+#yt-batch-wrap[hidden],
+#btn-yt-load-playlist[hidden] {
+  display: none;
+}
+
+.yt-suggest-del {
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 13px;
+}
+
+@media (max-width: 959px) {
+  body.has-player .main-stage {
+    padding-bottom: calc(228px + var(--safe-bottom));
+  }
+
+  .flux-player-bar {
+    left: 10px;
+    right: 10px;
+    bottom: calc(68px + var(--safe-bottom));
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .player-right {
+    justify-content: flex-end;
   }
 }

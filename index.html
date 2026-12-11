@@ -304,30 +304,52 @@
             <span class="stat-tag">MP4 -&gt; Videos/ · MP3 -&gt; Mood Songs/</span>
           </div>
 
-          <form class="command-dock glass-panel" id="yt-form" autocomplete="off">
-            <div class="dock-glow-line" aria-hidden="true"></div>
-            <div class="input-wrap">
-              <span class="input-icon" aria-hidden="true">
-                <svg class="icon" viewBox="0 0 24 24" fill="none">
-                  <rect x="3" y="5.5" width="18" height="13" rx="3.5" stroke="currentColor" stroke-width="1.7"/>
-                  <path d="M10.2 9.2L15.2 12L10.2 14.8V9.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-                </svg>
-              </span>
-              <input id="yt-url-input" class="studio-url-input" type="text" placeholder="Type song name to search OR paste YouTube URL..." spellcheck="false" aria-label="YouTube Search or URL" />
-              <button id="btn-yt-clear" class="clear-btn neon-btn neon-icon" type="button" aria-label="Clear YouTube input" hidden>
-                <span class="btn-bg"></span>
-                <span class="btn-content"><svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M8 8L16 16M16 8L8 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
-              </button>
-            </div>
+          <div class="yt-search-dock-wrap" id="yt-dock-wrap">
+            <form class="command-dock glass-panel" id="yt-form" autocomplete="off">
+              <div class="dock-glow-line" aria-hidden="true"></div>
+              <div class="input-wrap">
+                <span class="input-icon" aria-hidden="true">
+                  <svg class="icon" viewBox="0 0 24 24" fill="none">
+                    <rect x="3" y="5.5" width="18" height="13" rx="3.5" stroke="currentColor" stroke-width="1.7"/>
+                    <path d="M10.2 9.2L15.2 12L10.2 14.8V9.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                  </svg>
+                </span>
+                <input id="yt-url-input" class="studio-url-input" type="text" placeholder="Type song name to search OR paste YouTube URL..." spellcheck="false" aria-label="YouTube Search or URL" aria-autocomplete="list" aria-controls="yt-suggest-list" />
+                <button id="btn-yt-clear" class="clear-btn neon-btn neon-icon" type="button" aria-label="Clear YouTube input" hidden>
+                  <span class="btn-bg"></span>
+                  <span class="btn-content"><svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M8 8L16 16M16 8L8 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+                </button>
+              </div>
 
-            <div class="dock-actions">
-              <button id="btn-yt-paste" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Paste</span></span></button>
-              <button id="btn-yt-search" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Search Songs</span></span></button>
-              <button id="btn-yt-fetch" class="neon-btn neon-primary compact" type="submit"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Get Formats</span></span></button>
-            </div>
-          </form>
+              <div class="dock-actions">
+                <button id="btn-yt-paste" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Paste</span></span></button>
+                <button id="btn-yt-search" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Search Songs</span></span></button>
+                <button id="btn-yt-fetch" class="neon-btn neon-primary compact" type="submit"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Get Formats</span></span></button>
+              </div>
+            </form>
+            <div class="yt-suggest-box glass-panel" id="yt-suggest-list" role="listbox" hidden></div>
+          </div>
+
+          <div class="trending-chips" id="yt-trending-chips" aria-label="Trending song searches and bulk playlists">
+            <button class="trend-chip" type="button" data-q="top hindi songs">Top Hindi Hits</button>
+            <button class="trend-chip" type="button" data-q="latest punjabi songs">Latest Punjabi</button>
+            <button class="trend-chip" type="button" data-q="sad lofi hindi songs">Sad Lofi</button>
+            <button class="trend-chip" type="button" data-q="dj party remix songs">DJ Party Remix</button>
+            <button class="trend-chip" type="button" data-q="arijit singh best songs">Arijit Singh</button>
+            <button class="trend-chip trend-chip-accent" type="button" id="btn-yt-open-batch">+ Playlist / Bulk Links</button>
+          </div>
 
           <div class="glass-panel studio-panel" id="yt-studio-panel">
+            <div class="batch-paste-box" id="yt-batch-box" hidden>
+              <div class="yt-q-head">
+                <span class="yt-section-label">YOUTUBE PLAYLIST OR BULK MULTI-LINKS (ONE PER LINE)</span>
+                <button id="btn-yt-close-batch" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Close</span></span></button>
+              </div>
+              <textarea id="yt-batch-input" class="cookies-box" rows="3" placeholder="Paste a YouTube Playlist link (youtube.com/playlist?list=...) OR paste multiple song/video links (one per line)..."></textarea>
+              <div style="display:flex;justify-content:flex-end;gap:8px;">
+                <button id="btn-yt-parse-batch" class="neon-btn neon-primary compact" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Load Playlist / Links</span></span></button>
+              </div>
+            </div>
             <div class="yt-format-bar">
               <div class="studio-format-left">
                 <span class="yt-section-label">SELECT FORMAT</span>
@@ -367,6 +389,19 @@
               <div class="yt-search-results" id="yt-search-results"></div>
             </div>
 
+            <div id="yt-batch-wrap" hidden>
+              <div class="yt-q-head batch-head-bar" style="margin-bottom: 10px; gap: 8px; flex-wrap: wrap;">
+                <span class="yt-section-label" id="yt-batch-title">PLAYLIST / BATCH QUEUE</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button id="btn-batch-play-all" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play All</span></span></button>
+                  <button id="btn-batch-dl-mp3" class="neon-btn neon-primary compact" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Download All MP3</span></span></button>
+                  <button id="btn-batch-dl-mp4" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>All MP4</span></span></button>
+                  <button id="btn-batch-clear" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                </div>
+              </div>
+              <div class="yt-search-results" id="yt-batch-list"></div>
+            </div>
+
             <div class="studio-empty" id="yt-placeholder">
               <span>Type a song name and tap <strong>Search Songs</strong>, OR paste a YouTube link to pick <strong>MP4 (144p–1080p)</strong> or <strong>MP3 (64–320kbps)</strong>.</span>
             </div>
@@ -381,6 +416,7 @@
                   <h3 id="yt-video-title">YouTube Video</h3>
                   <p id="yt-video-channel">Channel</p>
                 </div>
+                <button id="btn-yt-load-playlist" class="neon-btn neon-outline compact" type="button" hidden><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Load Full Playlist</span></span></button>
               </div>
 
               <div class="yt-quality-wrap">
@@ -392,9 +428,10 @@
               </div>
 
               <div class="yt-dialog-foot">
-                <div style="display:flex;gap:8px;">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
                   <button id="btn-yt-back-search" class="neon-btn neon-ghost compact" type="button" hidden><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Back to Search</span></span></button>
                   <button id="btn-yt-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                  <button id="btn-yt-play" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Listen Song</span></span></button>
                 </div>
                 <button id="btn-yt-start" class="neon-btn neon-primary" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="yt-start-label">Download MP4</span></span></button>
               </div>
@@ -472,7 +509,10 @@
                 <div class="yt-quality-grid" id="ig-quality-grid"></div>
               </div>
               <div class="yt-dialog-foot">
-                <button id="btn-ig-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button id="btn-ig-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                  <button id="btn-ig-play" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Listen Audio</span></span></button>
+                </div>
                 <button id="btn-ig-start" class="neon-btn neon-primary" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="ig-start-label">Download MP4</span></span></button>
               </div>
             </div>
@@ -549,7 +589,10 @@
                 <div class="yt-quality-grid" id="pin-quality-grid"></div>
               </div>
               <div class="yt-dialog-foot">
-                <button id="btn-pin-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button id="btn-pin-reset" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
+                  <button id="btn-pin-play" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Listen Audio</span></span></button>
+                </div>
                 <button id="btn-pin-start" class="neon-btn neon-primary" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="pin-start-label">Download MP4</span></span></button>
               </div>
             </div>
@@ -621,6 +664,33 @@
                 <div><strong>Auto-Sort Archives, Installers &amp; Docs</strong><p>Sort ZIP, APK, EXE, PDF cleanly into vault folders</p></div>
                 <button class="switch-btn active" data-switch="auto_categorize" type="button" aria-pressed="true"><span class="switch-knob"></span></button>
               </div>
+              <div class="toggle-row">
+                <div><strong>Auto-Trim Song Intro / Outro Silence</strong><p>Skip non-music video intros &amp; embed Album Cover Art on MP3s</p></div>
+                <button class="switch-btn" data-switch="trim_intro" type="button" aria-pressed="false"><span class="switch-knob"></span></button>
+              </div>
+            </div>
+
+            <div class="glass-panel settings-card span-2" id="liked-songs-card">
+              <div class="gauge-head" style="flex-wrap:wrap;gap:8px;">
+                <span class="stat-label">LIKED SONGS PLAYLIST (HEART FAVORITES)</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="stat-tag" id="liked-songs-count">0 LIKED</span>
+                  <button id="btn-play-all-liked" class="neon-btn neon-primary compact" type="button"><span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play All Liked</span></span></button>
+                </div>
+              </div>
+              <div class="transfer-list" id="liked-songs-list"></div>
+            </div>
+
+            <div class="glass-panel settings-card span-2" id="inapp-songs-card">
+              <div class="gauge-head" style="flex-wrap:wrap;gap:8px;">
+                <span class="stat-label">IN-APP OFFLINE SONGS LIBRARY (MP3 ONLY)</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="stat-tag" id="inapp-songs-count">0 SONGS SAVED</span>
+                  <button id="btn-play-all-vault" class="neon-btn neon-outline compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Play Queue</span></span></button>
+                </div>
+              </div>
+              <p class="mono-dim" style="margin:0;">Save MP3 songs inside the app to listen offline anytime on Mobile, iOS &amp; PC. Videos and files always save directly to your device storage (Gallery / Files / Downloads).</p>
+              <div class="transfer-list" id="inapp-songs-list"></div>
             </div>
 
             <div class="glass-panel settings-card span-2">
@@ -628,7 +698,7 @@
                 <span class="stat-label">OPTIONAL YOUTUBE / INSTAGRAM COOKIES (LOCAL BROWSER ONLY)</span>
                 <span class="stat-tag" id="cookies-status-tag">NOT SET</span>
               </div>
-              <p class="mono-dim" style="margin:0;">If YouTube requests bot sign-in on a cloud IP, paste Netscape cookies.txt here (saved only inside your device browser).</p>
+              <p class="mono-dim" style="margin:0;">1. Install browser extension <strong>Get cookies.txt LOCALLY</strong> -> 2. Open YouTube &amp; click Export -> 3. Paste text below &amp; click Save Cookies Locally (stored only in your browser).</p>
               <textarea id="input-cookies-txt" class="cookies-box" placeholder="# Netscape HTTP Cookie File (optional)..."></textarea>
               <div style="display:flex;gap:8px;justify-content:flex-end;">
                 <button id="btn-clear-cookies" class="neon-btn neon-ghost compact" type="button"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Clear</span></span></button>
@@ -744,6 +814,57 @@
         <span>3D · Vault</span>
       </button>
     </nav>
+  </div>
+
+  <!-- Floating Built-in Online & Offline Pro Audio Player Bar -->
+  <div class="flux-player-bar glass-panel" id="flux-audio-player" hidden>
+    <div class="player-left">
+      <img id="player-thumb" class="player-thumb" src="/static/icon.svg" alt="" />
+      <div class="player-meta">
+        <strong id="player-title">Ready to Play</strong>
+        <span id="player-sub" class="mono-dim">FluxDL Music Stream</span>
+      </div>
+    </div>
+    <div class="player-center">
+      <div class="player-transport">
+        <button id="btn-player-shuffle" class="neon-btn neon-ghost compact" type="button" title="Toggle Shuffle"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>Shuf</span></span></button>
+        <button id="btn-player-prev" class="neon-btn neon-ghost compact" type="button" title="Previous song"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>&lt;|</span></span></button>
+        <button id="btn-player-toggle" class="neon-btn neon-primary compact" type="button">
+          <span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span>
+          <span class="btn-content"><span id="player-toggle-label">Play</span></span>
+        </button>
+        <button id="btn-player-next" class="neon-btn neon-ghost compact" type="button" title="Next song"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>|&gt;</span></span></button>
+        <button id="btn-player-repeat" class="neon-btn neon-ghost compact" type="button" title="Repeat mode"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="player-repeat-label">Loop</span></span></button>
+      </div>
+      <div class="player-seek-row">
+        <input id="player-seek" class="player-seek" type="range" min="0" max="100" value="0" aria-label="Seek song" />
+        <span id="player-time" class="mono-val">0:00 / 0:00</span>
+      </div>
+    </div>
+    <div class="player-right">
+      <button id="btn-player-speed" class="neon-btn neon-ghost compact" type="button" title="Playback Speed"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span id="player-speed-label">1.0x</span></span></button>
+      <select id="player-eq-select" class="player-eq-select" aria-label="Audio Equalizer">
+        <option value="flat">EQ: Flat</option>
+        <option value="bass">EQ: Bass+</option>
+        <option value="dj">EQ: DJ Club</option>
+        <option value="vocal">EQ: Vocal</option>
+        <option value="lofi">EQ: Lo-Fi</option>
+      </select>
+      <button id="btn-player-fav" class="neon-btn neon-ghost compact fav-btn" type="button" title="Like song"><span class="btn-bg"></span><span class="btn-border"></span><span class="btn-content"><span>&#9825;</span></span></button>
+      <button id="btn-player-save-app" class="neon-btn neon-outline compact" type="button" title="Save MP3 inside app for offline listening">
+        <span class="btn-bg"></span><span class="btn-border"></span>
+        <span class="btn-content"><span>Save App</span></span>
+      </button>
+      <button id="btn-player-dl-mp3" class="neon-btn neon-primary compact" type="button" title="Download MP3 directly to device">
+        <span class="btn-trace" aria-hidden="true"></span><span class="btn-bg"></span><span class="btn-border"></span>
+        <span class="btn-content"><span>MP3</span></span>
+      </button>
+      <button id="btn-player-close" class="neon-btn neon-ghost neon-icon" type="button" aria-label="Close player">
+        <span class="btn-bg"></span><span class="btn-border"></span>
+        <span class="btn-content"><svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M8 8L16 16M16 8L8 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+      </button>
+    </div>
+    <audio id="flux-audio-el" preload="metadata" playsinline></audio>
   </div>
 
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
