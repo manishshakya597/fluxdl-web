@@ -10,7 +10,10 @@ import mimetypes
 import os
 import re
 import socket
+import threading
+import time
 import urllib.parse
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -22,7 +25,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from media_core import find_ffmpeg, probe_media, search_youtube
+from media_core import (
+    expand_media_batch,
+    find_ffmpeg,
+    probe_media,
+    resolve_audio_stream_url,
+    search_youtube,
+    suggest_youtube_queries,
+)
 from web_engine import CURL_EXE, WebDownloadEngine, sanitize_client_id
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -66,6 +76,27 @@ class MediaSearchReq(BaseModel):
     limit: int = 8
 
 
+class BatchProbeReq(BaseModel):
+    text: str
+    expected_platform: str | None = None
+    cookies_txt: str = ""
+    limit: int = 35
+
+
+class BatchDownloadReq(BaseModel):
+    items: list[dict[str, Any]]
+    media_type: str = "mp3"
+    quality: int = 320
+    threads: int = 0
+    platform: str | None = None
+    song_mood: str = "auto"
+    auto_categorize: bool = True
+    media_folders: bool = True
+    song_mood_folders: bool = True
+    trim_intro: bool = False
+    cookies_txt: str = ""
+
+
 class MediaDownloadReq(BaseModel):
     url: str
     media_type: str
@@ -76,6 +107,8 @@ class MediaDownloadReq(BaseModel):
     platform: str | None = None
     song_mood: str = "auto"
     search_query: str = ""
+    thumbnail_url: str = ""
+    trim_intro: bool = False
     auto_categorize: bool = True
     media_folders: bool = True
     song_mood_folders: bool = True
@@ -194,9 +227,61 @@ def api_probe_media(req: MediaProbeReq) -> dict[str, Any]:
     return probe_media(req.url, expected_platform=req.expected_platform, cookies_txt=req.cookies_txt)
 
 
+@app.get("/api/media/suggest")
+def api_suggest_youtube(
+    q: str = Query(default=""),
+    limit: int = Query(default=8, ge=1, le=10),
+) -> dict[str, Any]:
+    return suggest_youtube_queries(q, limit=limit)
+
+
 @app.post("/api/media/search")
 def api_search_youtube(req: MediaSearchReq) -> dict[str, Any]:
     return search_youtube(req.query, limit=req.limit)
+
+
+@app.post("/api/media/batch_probe")
+def api_batch_probe(req: BatchProbeReq) -> dict[str, Any]:
+    return expand_media_batch(
+        req.text,
+        expected_platform=req.expected_platform,
+        cookies_txt=req.cookies_txt,
+        limit=req.limit,
+    )
+
+
+@app.post("/api/media/batch_download")
+def api_batch_download(
+    req: BatchDownloadReq,
+    request: Request,
+    x_flux_client: str | None = Header(default=None),
+) -> dict[str, Any]:
+    cid = _get_client(request, x_flux_client)
+    queued = 0
+    for raw_item in (req.items or [])[:35]:
+        u = str((raw_item or {}).get("url") or "").strip()
+        if not u:
+            continue
+        res = engine.add_media_download(
+            cid,
+            u,
+            req.media_type,
+            req.quality,
+            title_hint=str((raw_item or {}).get("title") or ""),
+            threads=req.threads,
+            platform=str((raw_item or {}).get("platform") or req.platform or "") or None,
+            song_mood=req.song_mood,
+            search_query="",
+            thumbnail_url=str((raw_item or {}).get("thumbnail") or ""),
+            trim_intro=req.trim_intro,
+            auto_categorize=req.auto_categorize,
+            media_folders=req.media_folders,
+            song_mood_folders=req.song_mood_folders,
+            cookies_txt=req.cookies_txt,
+        )
+        if res.get("ok"):
+            queued += 1
+    return {"ok": queued > 0, "queued": queued}
 
 
 @app.post("/api/media/download")
@@ -217,6 +302,8 @@ def api_add_media(
         platform=req.platform,
         song_mood=req.song_mood,
         search_query=req.search_query,
+        thumbnail_url=req.thumbnail_url,
+        trim_intro=req.trim_intro,
         auto_categorize=req.auto_categorize,
         media_folders=req.media_folders,
         song_mood_folders=req.song_mood_folders,
@@ -245,6 +332,21 @@ def api_bulk_jobs(req: BulkReq, request: Request, x_flux_client: str | None = He
     return {"ok": True, "count": count}
 
 
+_MIME_OVERRIDES = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".zip": "application/zip",
+    ".apk": "application/vnd.android.package-archive",
+    ".pdf": "application/pdf",
+}
+
+
 def _content_disposition_header(filename: str) -> str:
     ascii_name = re.sub(r"[^a-zA-Z0-9._() -]+", "_", filename).strip() or "FluxDL_file"
     utf8_quoted = urllib.parse.quote(filename, safe="")
@@ -253,7 +355,8 @@ def _content_disposition_header(filename: str) -> str:
 
 def _ranged_file_response(file_path: Path, download_name: str, request: Request) -> Response:
     file_size = file_path.stat().st_size
-    mime_type, _ = mimetypes.guess_type(download_name)
+    ext_low = Path(download_name).suffix.lower()
+    mime_type = _MIME_OVERRIDES.get(ext_low) or mimetypes.guess_type(download_name)[0]
     media_type = mime_type or "application/octet-stream"
     cd_val = _content_disposition_header(download_name)
 
@@ -388,6 +491,142 @@ def api_thumb_proxy(url: str = Query(default="")) -> Response:
         return Response(content=content, media_type=ct, headers={"Cache-Control": "public, max-age=3600"})
     except Exception:
         return Response(status_code=502)
+
+
+_AUDIO_LOCK = threading.Lock()
+_AUDIO_CACHE: dict[str, dict[str, Any]] = {}
+
+
+class PlaySessionReq(BaseModel):
+    url: str
+    cookies_txt: str = ""
+
+
+def _resolve_cached_audio(raw_url: str, cookies_txt: str = "", sid: str = "") -> dict[str, Any]:
+    now = time.time()
+    key = sid or raw_url
+    with _AUDIO_LOCK:
+        for k in list(_AUDIO_CACHE.keys()):
+            if _AUDIO_CACHE[k]["expires_at"] < now:
+                _AUDIO_CACHE.pop(k, None)
+        if key in _AUDIO_CACHE and _AUDIO_CACHE[key].get("stream_url"):
+            return _AUDIO_CACHE[key]
+        if sid and sid in _AUDIO_CACHE and not raw_url:
+            raw_url = _AUDIO_CACHE[sid]["raw_url"]
+            cookies_txt = _AUDIO_CACHE[sid].get("cookies_txt", "")
+
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="Audio URL missing")
+    info = resolve_audio_stream_url(raw_url, cookies_txt=cookies_txt or None)
+    entry = {
+        "raw_url": raw_url,
+        "cookies_txt": cookies_txt,
+        "stream_url": info["stream_url"],
+        "mime_type": info["mime_type"],
+        "headers": info.get("headers") or {},
+        "title": info.get("title") or "",
+        "uploader": info.get("uploader") or "",
+        "thumbnail": info.get("thumbnail") or "",
+        "detected_mood": info.get("detected_mood") or "Normal Songs",
+        "expires_at": now + 900,
+    }
+    with _AUDIO_LOCK:
+        _AUDIO_CACHE[key] = entry
+    return entry
+
+
+@app.post("/api/media/play_session")
+def api_create_play_session(req: PlaySessionReq) -> dict[str, Any]:
+    sid = uuid.uuid4().hex
+    try:
+        info = _resolve_cached_audio(req.url, cookies_txt=req.cookies_txt, sid=sid)
+        return {
+            "ok": True,
+            "sid": sid,
+            "title": info["title"],
+            "uploader": info["uploader"],
+            "thumbnail": info["thumbnail"],
+            "detected_mood": info["detected_mood"],
+            "stream_path": f"/api/media/stream_audio?sid={sid}",
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:200]}
+
+
+@app.api_route("/api/media/stream_audio", methods=["GET", "HEAD"])
+def api_stream_audio(
+    request: Request,
+    url: str = Query(default=""),
+    sid: str = Query(default=""),
+) -> Response:
+    try:
+        resolved = _resolve_cached_audio(url, sid=sid)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:180])
+
+    up_headers = dict(resolved["headers"])
+    up_headers.setdefault("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+    rng = request.headers.get("range")
+    if rng:
+        up_headers["Range"] = rng
+
+    if request.method == "HEAD":
+        try:
+            hr = requests.head(resolved["stream_url"], headers=up_headers, allow_redirects=True, timeout=12)
+            out_h = {"Accept-Ranges": "bytes", "Content-Type": resolved["mime_type"]}
+            if hr.headers.get("Content-Length"):
+                out_h["Content-Length"] = hr.headers["Content-Length"]
+            return Response(status_code=200, headers=out_h)
+        except Exception:
+            return Response(status_code=200, headers={"Accept-Ranges": "bytes", "Content-Type": resolved["mime_type"]})
+
+    try:
+        upstream = requests.get(
+            resolved["stream_url"],
+            headers=up_headers,
+            stream=True,
+            allow_redirects=True,
+            timeout=(10, 30),
+        )
+        if upstream.status_code == 403 or upstream.status_code == 410:
+            upstream.close()
+            with _AUDIO_LOCK:
+                _AUDIO_CACHE.pop(sid or url, None)
+            resolved = _resolve_cached_audio(resolved["raw_url"], cookies_txt=resolved.get("cookies_txt", ""), sid=sid)
+            upstream = requests.get(
+                resolved["stream_url"],
+                headers=up_headers,
+                stream=True,
+                allow_redirects=True,
+                timeout=(10, 30),
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Audio proxy error: {exc}")
+
+    resp_headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    for h_name in ("Content-Length", "Content-Range"):
+        if upstream.headers.get(h_name):
+            resp_headers[h_name] = upstream.headers[h_name]
+
+    def audio_iter():
+        try:
+            for chunk in upstream.iter_content(chunk_size=128 * 1024):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    return StreamingResponse(
+        audio_iter(),
+        status_code=upstream.status_code if upstream.status_code in (200, 206) else 200,
+        media_type=resolved["mime_type"],
+        headers=resp_headers,
+    )
 
 
 if __name__ == "__main__":

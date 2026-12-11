@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import difflib
+import json
 import os
 import re
 import shutil
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -233,7 +236,9 @@ def _base_ydl_opts(platform: str = "youtube", cookiefile: str | None = None) -> 
         "noplaylist": True,
         "nocheckcertificate": True,
         "skip_download": True,
+        "check_formats": False,
         "socket_timeout": 20,
+        "js_runtimes": {"deno": {}, "node": {}},
     }
     if ff:
         opts["ffmpeg_location"] = str(Path(ff).parent)
@@ -369,6 +374,154 @@ class _TempCookies:
                 pass
 
 
+def _extract_youtube_id(raw_url: str) -> str:
+    s = (raw_url or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
+        return s
+    try:
+        p = urllib.parse.urlparse(s)
+        qs = urllib.parse.parse_qs(p.query)
+        if qs.get("v") and len(qs["v"][0]) == 11:
+            return qs["v"][0]
+        parts = [seg for seg in (p.path or "").split("/") if seg]
+        if (p.hostname or "").lower().endswith("youtu.be") and parts and len(parts[0]) == 11:
+            return parts[0]
+        for idx, seg in enumerate(parts):
+            if seg in ("shorts", "embed", "live", "v") and idx + 1 < len(parts) and len(parts[idx + 1]) == 11:
+                return parts[idx + 1]
+    except Exception:
+        pass
+    return ""
+
+
+def _extract_youtube_list_id(raw_url: str) -> str:
+    try:
+        p = urllib.parse.urlparse((raw_url or "").strip())
+        qs = urllib.parse.parse_qs(p.query)
+        return (qs.get("list") or [""])[0].strip()
+    except Exception:
+        return ""
+
+
+def _fallback_extract_youtube_piped(video_id: str) -> dict[str, Any] | None:
+    """Secondary fallback via Piped/Invidious JSON mirrors if yt-dlp is IP-blocked on cloud hosts."""
+    if not video_id or len(video_id) != 11:
+        return None
+    piped_env = [u.strip().rstrip("/") for u in os.environ.get("FLUX_PIPED_MIRRORS", "").split(",") if u.strip()]
+    inv_env = [u.strip().rstrip("/") for u in os.environ.get("FLUX_INVIDIOUS_MIRRORS", "").split(",") if u.strip()]
+    piped_bases = piped_env + [
+        "https://pipedapi.kavin.rocks",
+        "https://pipedapi.adminforge.de",
+        "https://api.piped.private.coffee",
+    ]
+    inv_bases = inv_env + [
+        "https://inv.tux.pizza",
+        "https://invidious.nerdvpn.de",
+        "https://yt.artemislena.eu",
+    ]
+
+    for base in piped_bases:
+        try:
+            r = requests.get(f"{base}/streams/{video_id}", timeout=4.5, headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            formats: list[dict[str, Any]] = []
+            for a in data.get("audioStreams") or []:
+                if not a.get("url"):
+                    continue
+                mime = str(a.get("mimeType") or "")
+                ext = "m4a" if "mp4" in mime or "m4a" in mime else "webm"
+                formats.append({
+                    "url": a["url"],
+                    "ext": ext,
+                    "vcodec": "none",
+                    "acodec": a.get("codec") or "mp4a.40.2",
+                    "abr": float(a.get("bitrate") or 128000) / 1000.0,
+                    "tbr": float(a.get("bitrate") or 128000) / 1000.0,
+                    "filesize": int(a.get("contentLength") or 0),
+                    "protocol": "https",
+                })
+            for v in data.get("videoStreams") or []:
+                if not v.get("url"):
+                    continue
+                h = int(v.get("height") or 0)
+                if h <= 0:
+                    m_q = re.search(r"(\d{3,4})p", str(v.get("quality") or ""))
+                    h = int(m_q.group(1)) if m_q else 0
+                is_vo = bool(v.get("videoOnly", True))
+                formats.append({
+                    "url": v["url"],
+                    "ext": "mp4" if "mp4" in str(v.get("mimeType") or "") else "webm",
+                    "width": int(v.get("width") or 0),
+                    "height": h,
+                    "vcodec": v.get("codec") or "avc1",
+                    "acodec": "none" if is_vo else "mp4a.40.2",
+                    "fps": float(v.get("fps") or 30),
+                    "tbr": float(v.get("bitrate") or 0) / 1000.0,
+                    "filesize": int(v.get("contentLength") or 0),
+                    "protocol": "https",
+                })
+            if formats:
+                return {
+                    "id": video_id,
+                    "webpage_url": f"https://www.youtube.com/watch?v={video_id}",
+                    "title": data.get("title") or "YouTube Video",
+                    "uploader": data.get("uploader") or "YouTube",
+                    "duration": float(data.get("duration") or 0),
+                    "thumbnail": data.get("thumbnailUrl") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+                    "tags": [],
+                    "formats": formats,
+                }
+        except Exception:
+            continue
+
+    for base in inv_bases:
+        try:
+            r = requests.get(f"{base}/api/v1/videos/{video_id}", timeout=4.5, headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            formats = []
+            for f in (data.get("adaptiveFormats") or []) + (data.get("formatStreams") or []):
+                u = f.get("url")
+                if not u:
+                    continue
+                tp = str(f.get("type") or "")
+                is_audio = tp.startswith("audio/")
+                res_s = str(f.get("resolution") or "")
+                m_h = re.search(r"(\d+)", res_s)
+                h = int(m_h.group(1)) if m_h else 0
+                formats.append({
+                    "url": u,
+                    "ext": str(f.get("container") or ("m4a" if is_audio else "mp4")),
+                    "height": 0 if is_audio else h,
+                    "vcodec": "none" if is_audio else (tp.split("codecs=")[-1].strip('"') or "avc1"),
+                    "acodec": "mp4a.40.2" if (is_audio or f in (data.get("formatStreams") or [])) else "none",
+                    "abr": float(f.get("bitrate") or 128000) / 1000.0 if is_audio else 0,
+                    "tbr": float(f.get("bitrate") or 0) / 1000.0,
+                    "fps": float(f.get("fps") or 30),
+                    "filesize": int(f.get("clen") or 0),
+                    "protocol": "https",
+                })
+            if formats:
+                thumbs = data.get("videoThumbnails") or []
+                thumb = thumbs[0].get("url") if thumbs and isinstance(thumbs[0], dict) else f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+                return {
+                    "id": video_id,
+                    "webpage_url": f"https://www.youtube.com/watch?v={video_id}",
+                    "title": data.get("title") or "YouTube Video",
+                    "uploader": data.get("author") or "YouTube",
+                    "duration": float(data.get("lengthSeconds") or 0),
+                    "thumbnail": thumb,
+                    "tags": list(data.get("keywords") or [])[:20],
+                    "formats": formats,
+                }
+        except Exception:
+            continue
+    return None
+
+
 def _extract_info_with_platform(
     raw_url: str,
     platform: str,
@@ -378,12 +531,32 @@ def _extract_info_with_platform(
     with _TempCookies(cookies_txt) as ck_path:
         opts = _base_ydl_opts(platform, cookiefile=ck_path)
         attempts: list[dict[str, Any]] = [opts]
-        if platform == "youtube" and not ck_path:
-            alt = dict(opts)
-            alt["extractor_args"] = {"youtube": {"player_client": ["tv", "mweb", "android"]}}
-            attempts.append(alt)
+        if platform == "youtube":
+            for clients, use_imp in (
+                (["default,-web"], True),
+                (["android_vr"], True),
+                (["ios", "web_safari"], True),
+                (["tv_embedded", "mweb"], True),
+                (["android", "tv_downgraded"], False),
+            ):
+                alt = dict(opts)
+                if use_imp:
+                    alt["impersonate"] = ImpersonateTarget("chrome")
+                alt["extractor_args"] = {"youtube": {"player_client": clients}}
+                attempts.append(alt)
 
         last_exc: Exception | None = None
+        retry_markers = (
+            "failed to extract",
+            "player response",
+            "bot",
+            "sign in",
+            "reload",
+            "unavailable",
+            "403",
+            "forbidden",
+            "requested format",
+        )
         for idx, cur_opts in enumerate(attempts):
             try:
                 with yt_dlp.YoutubeDL(cur_opts) as ydl:
@@ -393,18 +566,28 @@ def _extract_info_with_platform(
             except Exception as exc:
                 last_exc = exc
                 msg_low = str(exc).lower()
-                if idx == 0 and platform == "youtube" and any(
-                    k in msg_low for k in ("bot", "sign in", "403", "forbidden")
-                ) and len(attempts) > 1:
+                if (
+                    idx + 1 < len(attempts)
+                    and platform == "youtube"
+                    and any(k in msg_low for k in retry_markers)
+                ):
                     continue
                 break
+
+    if platform == "youtube":
+        vid = _extract_youtube_id(url)
+        fb = _fallback_extract_youtube_piped(vid)
+        if fb and fb.get("formats"):
+            return fb, fb["webpage_url"]
 
     msg = str(last_exc or "Extraction failed")
     msg_low = msg.lower()
     if platform == "instagram" and any(k in msg_low for k in ("login", "rate-limit", "empty media", "cookies", "restricted")):
         raise RuntimeError("Instagram blocked or requires login for this link (public Reel/Post or paste cookies).")
-    if platform == "youtube" and ("sign in" in msg_low or "not a bot" in msg_low):
-        raise RuntimeError("YouTube asked for session verification on cloud IP — paste optional YouTube Cookies in Settings / Vault.")
+    if platform == "youtube" and any(k in msg_low for k in ("sign in", "not a bot", "failed to extract any player response")):
+        raise RuntimeError(
+            "YouTube blocked cloud server IP — open Vault & Folders tab and paste YouTube cookies.txt (or use Insta / Pin / Direct links)."
+        )
     raise RuntimeError(msg[:220])
 
 
@@ -521,6 +704,8 @@ def probe_media(
     title_val = info.get("title") or info.get("description", "")[:80] or fallback_titles.get(platform, "Media Video")
     uploader_val = info.get("uploader") or info.get("channel") or fallback_uploaders.get(platform, "Web")
     tags_list = [str(t) for t in (info.get("tags") or [])[:25] if t]
+    list_id = _extract_youtube_list_id(raw_url) if platform == "youtube" else ""
+    playlist_url = f"https://www.youtube.com/playlist?list={list_id}" if list_id else ""
 
     return {
         "ok": True,
@@ -536,16 +721,290 @@ def probe_media(
         "default_mp4": default_mp4,
         "mp4_options": mp4_options,
         "mp3_options": mp3_options,
+        "has_playlist": bool(playlist_url),
+        "playlist_url": playlist_url,
     }
 
 
+def _quick_oembed_item(url: str) -> dict[str, Any]:
+    plat = detect_media_platform(url) or "direct"
+    vid = _extract_youtube_id(url) if plat == "youtube" else ""
+    title = url
+    uploader = plat.title() if plat != "direct" else "Direct Link"
+    thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else ""
+    if plat == "youtube" and vid:
+        try:
+            r = requests.get(
+                "https://www.youtube.com/oembed",
+                params={"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"},
+                timeout=3.0,
+            )
+            if r.status_code == 200:
+                d = r.json()
+                title = str(d.get("title") or title)
+                uploader = str(d.get("author_name") or uploader)
+                thumb = str(d.get("thumbnail_url") or thumb)
+        except Exception:
+            pass
+    return {
+        "id": vid or f"lnk-{abs(hash(url)) % 999999}",
+        "url": url,
+        "title": title,
+        "uploader": uploader,
+        "duration": 0,
+        "thumbnail": thumb,
+        "platform": plat,
+        "detected_mood": classify_song_folder(title, uploader=uploader),
+    }
+
+
+def expand_media_batch(
+    raw_text: str,
+    expected_platform: str | None = None,
+    cookies_txt: str | None = None,
+    limit: int = 35,
+) -> dict[str, Any]:
+    """Expand a YouTube Playlist/Album URL OR multi-line pasted links into a queueable track list."""
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw_text or "") if ln.strip()]
+    cap = max(1, min(40, int(limit or 35)))
+    if not lines:
+        return {"ok": False, "error": "Paste playlist URL or multiple links first."}
+
+    if len(lines) >= 2:
+        urls = [ln for ln in lines if re.match(r"^https?://", ln, re.IGNORECASE)]
+        if expected_platform:
+            urls = [u for u in urls if detect_media_platform(u) == expected_platform]
+        urls = list(dict.fromkeys(urls))[:cap]
+        if not urls:
+            return {"ok": False, "error": "No valid links detected in pasted lines."}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            items = list(pool.map(_quick_oembed_item, urls))
+        return {
+            "ok": True,
+            "mode": "multi_links",
+            "batch_title": f"Bulk Links ({len(items)} items)",
+            "items": items,
+        }
+
+    single = lines[0]
+    list_id = _extract_youtube_list_id(single)
+    if not list_id:
+        return {"ok": False, "error": "Not a playlist or multi-link batch."}
+
+    pl_url = f"https://www.youtube.com/playlist?list={list_id}"
+    with _TempCookies(cookies_txt) as ck_path:
+        opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "playlistend": cap,
+            "skip_download": True,
+            "nocheckcertificate": True,
+            "socket_timeout": 20,
+        }
+        if ck_path:
+            opts["cookiefile"] = ck_path
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(pl_url, download=False)
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not load playlist: {str(exc)[:160]}"}
+
+    items: list[dict[str, Any]] = []
+    for entry in (info or {}).get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        vid = str(entry.get("id") or "").strip()
+        raw_u = str(entry.get("url") or "").strip()
+        if not vid or len(vid) != 11:
+            vid = _extract_youtube_id(raw_u)
+        if not vid:
+            continue
+        title_s = str(entry.get("title") or "Playlist Track")
+        if title_s in ("[Deleted video]", "[Private video]"):
+            continue
+        uploader_s = str(entry.get("channel") or entry.get("uploader") or "YouTube")
+        thumbs = entry.get("thumbnails") or []
+        thumb = str(thumbs[-1].get("url") or "") if (thumbs and isinstance(thumbs[-1], dict)) else ""
+        if not thumb:
+            thumb = str(entry.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+        items.append({
+            "id": vid,
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "title": title_s,
+            "uploader": uploader_s,
+            "duration": int(round(float(entry.get("duration") or 0))),
+            "thumbnail": thumb,
+            "platform": "youtube",
+            "detected_mood": classify_song_folder(title_s, uploader=uploader_s),
+        })
+    if not items:
+        return {"ok": False, "error": "No playable videos found in this playlist."}
+    return {
+        "ok": True,
+        "mode": "playlist",
+        "batch_title": str((info or {}).get("title") or f"YouTube Playlist ({len(items)} tracks)"),
+        "items": items,
+    }
+
+
+def _clean_query_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9\u0900-\u097f]+", " ", (text or "").lower()).strip()
+
+
+_MIX_QUERY_WORDS = {"remix", "mashup", "jukebox", "nonstop", "mix", "dj", "hour", "all", "playlist"}
+_GENERIC_SEARCH_WORDS = {"song", "songs", "gaana", "gana", "video", "audio", "music", "mp3", "mp4", "hd", "full", "new", "latest"}
+_ALT_QUERY_WORDS = {
+    "reaction", "review", "status", "short", "shorts", "8d", "slowed", "reverb",
+    "cover", "karaoke", "instrumental", "ringtone", "tutorial", "piano", "lofi", "lo",
+}
+_NOISE_TITLE_WORDS = (
+    "reaction", "review", "whatsapp status", "status video", "8d audio", "slowed",
+    "reverb", "karaoke", "ringtone", "tutorial", "piano cover", "guitar cover",
+    "dance cover", "interview", "podcast", "vlog", "episode", "making of",
+    "roast", "parody",
+)
+_OFFICIAL_TITLE_SIGNALS = (
+    "official audio", "official video", "official music video", "music video",
+    "full song", "full video", "lyrical", "lyrics", "audio song", "official lyric",
+)
+_LABEL_UPLOADER_SIGNALS = (
+    "t series", "sony music", "zee music", "yrf", "tips", "saregama",
+    "speed records", "vevo", "topic", "records", "music",
+)
+
+
+def suggest_youtube_queries(query: str, limit: int = 8) -> dict[str, Any]:
+    """Return live YouTube search autocomplete suggestions while the user types a song name."""
+    q = (query or "").strip()
+    cap = max(1, min(10, int(limit or 8)))
+    if len(q) < 2 or q.lower().startswith(("http://", "https://")) or detect_media_platform(q):
+        return {"ok": True, "query": q, "suggestions": []}
+    try:
+        resp = requests.get(
+            "https://suggestqueries.google.com/complete/search",
+            params={"client": "firefox", "ds": "yt", "q": q},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+            },
+            timeout=3.5,
+        )
+        raw_list: list[Any] = []
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, list) and len(payload) >= 2 and isinstance(payload[1], list):
+                raw_list = payload[1]
+        seen: set[str] = set()
+        suggestions: list[str] = []
+        for item in raw_list:
+            text = str(item or "").strip()
+            low = text.lower()
+            if not text or low in seen:
+                continue
+            seen.add(low)
+            suggestions.append(text)
+            if len(suggestions) >= cap:
+                break
+        return {"ok": True, "query": q, "suggestions": suggestions}
+    except Exception:
+        return {"ok": True, "query": q, "suggestions": []}
+
+
+def _score_song_match(query: str, item: dict[str, Any], orig_idx: int) -> float:
+    q_norm = _clean_query_text(query)
+    q_tokens = q_norm.split()
+    if not q_tokens:
+        return float(max(0, 20 - orig_idx))
+
+    core_tokens = [t for t in q_tokens if t not in _GENERIC_SEARCH_WORDS] or q_tokens
+    core_phrase = " ".join(core_tokens)
+
+    title_norm = _clean_query_text(item.get("title") or "")
+    uploader_norm = _clean_query_text(item.get("uploader") or "")
+    combined_norm = f"{title_norm} {uploader_norm}".strip()
+    title_tokens = title_norm.split()
+    combined_tokens = set(combined_norm.split())
+
+    wants_mix = any(w in q_tokens for w in _MIX_QUERY_WORDS)
+    wants_alt = any(w in q_tokens for w in _ALT_QUERY_WORDS)
+
+    core_exact = sum(1 for t in core_tokens if t in combined_tokens)
+    core_partial = sum(1 for t in core_tokens if any((t in ct or ct in t) for ct in combined_tokens))
+    n_c = max(1, len(core_tokens))
+    score = (core_exact / n_c) * 48.0 + (core_partial / n_c) * 14.0
+
+    # Minor bonus for generic words ("song", "video", etc.) so core song match still dominates
+    generic_hits = sum(1 for t in q_tokens if t in _GENERIC_SEARCH_WORDS and t in title_tokens)
+    score += min(8.0, generic_hits * 4.0)
+
+    if core_phrase in title_norm:
+        score += 44.0
+    elif core_phrase in combined_norm:
+        score += 28.0
+    if q_norm != core_phrase and q_norm in title_norm:
+        score += 10.0
+    if title_norm.startswith(core_phrase):
+        score += 20.0
+
+    seq_slice = title_norm[: max(len(core_phrase) + 24, 36)]
+    score += difflib.SequenceMatcher(None, core_phrase, seq_slice).ratio() * 24.0
+
+    pos = 0
+    matched_seq = 0
+    for t in core_tokens:
+        while pos < len(title_tokens) and title_tokens[pos] != t:
+            pos += 1
+        if pos < len(title_tokens):
+            matched_seq += 1
+            pos += 1
+    if matched_seq == len(core_tokens):
+        score += 10.0
+
+    if any(sig in title_norm for sig in _OFFICIAL_TITLE_SIGNALS):
+        score += 18.0
+    if any(sig in uploader_norm for sig in _LABEL_UPLOADER_SIGNALS):
+        score += 10.0
+
+    dur = int(item.get("duration") or 0)
+    if 90 <= dur <= 540:
+        score += 8.0
+    elif dur > 900 and not wants_mix:
+        score -= 28.0
+    elif 0 < dur <= 58 and not wants_alt:
+        score -= 24.0
+
+    if not wants_alt and any(nw in title_norm for nw in _NOISE_TITLE_WORDS):
+        score -= 48.0
+
+    score += max(0.0, (15 - orig_idx) * 1.1)
+    return score
+
+
+def _rank_search_results(query: str, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not results:
+        return []
+    scored = [(_score_song_match(query, item, i), i, item) for i, item in enumerate(results)]
+    scored.sort(key=lambda tup: (-tup[0], tup[1]))
+    ranked: list[dict[str, Any]] = []
+    for rank_idx, (score, _, item) in enumerate(scored):
+        enriched = dict(item)
+        enriched["match_score"] = round(score, 1)
+        enriched["is_best_match"] = rank_idx == 0
+        ranked.append(enriched)
+    return ranked
+
+
 def search_youtube(query: str, limit: int = 8) -> dict[str, Any]:
-    """Fast flat YouTube search returning playable songs/videos with thumbnails and durations."""
+    """Fast flat YouTube search with auto-detection placing the closest matching song on top."""
     q = (query or "").strip()
     if not q:
         return {"ok": False, "error": "Enter a song or video name to search."}
 
     cap = max(1, min(12, int(limit or 8)))
+    fetch_cap = min(15, max(cap + 4, 12))
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -556,7 +1015,7 @@ def search_youtube(query: str, limit: int = 8) -> dict[str, Any]:
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"ytsearch{cap}:{q}", download=False)
+            info = ydl.extract_info(f"ytsearch{fetch_cap}:{q}", download=False)
     except Exception as exc:
         return {"ok": False, "error": f"YouTube search failed: {str(exc)[:180]}"}
 
@@ -587,7 +1046,8 @@ def search_youtube(query: str, limit: int = 8) -> dict[str, Any]:
 
     if not results:
         return {"ok": False, "error": "No songs or videos found for this search."}
-    return {"ok": True, "query": q, "results": results}
+    ranked = _rank_search_results(q, results)[:cap]
+    return {"ok": True, "query": q, "results": ranked}
 
 
 def resolve_media_streams(
@@ -635,9 +1095,14 @@ def resolve_media_streams(
                 raise RuntimeError("No audio stream found for this video.")
             a_fmt = max(muxed, key=lambda f: float(f.get("abr") or f.get("tbr") or _format_resolution(f) or 0))
         a_fmt = attach_headers(a_fmt)
+        thumbs = info.get("thumbnails") or []
+        thumb = info.get("thumbnail") or (thumbs[-1].get("url") if thumbs and isinstance(thumbs[-1], dict) else "")
         return {
             "platform": detected,
             "url": canonical_url,
+            "video_id": info.get("id") or _extract_youtube_id(canonical_url),
+            "duration": float(info.get("duration") or 0),
+            "thumbnail": thumb,
             "title": title,
             "uploader": uploader,
             "tags": [str(t) for t in (info.get("tags") or [])[:25] if t],
@@ -689,6 +1154,68 @@ def resolve_media_streams(
         "video": v_fmt,
         "audio": a_fmt,
         "direct_https": v_direct and a_direct,
+    }
+
+
+def resolve_audio_stream_url(raw_url: str, cookies_txt: str | None = None) -> dict[str, Any]:
+    """Resolve an iOS Safari / Android / PC compatible direct audio/m4a/mp4 playback stream."""
+    detected = detect_media_platform(raw_url)
+    if not detected:
+        raise RuntimeError("Unsupported audio URL")
+    is_social = detected in ("instagram", "pinterest")
+    info, canonical_url = _extract_info_with_platform(raw_url, detected, cookies_txt=cookies_txt)
+    formats = info.get("formats") or []
+    page_headers = info.get("http_headers") or {}
+
+    def _is_direct_http(fmt: dict[str, Any] | None) -> bool:
+        if not fmt:
+            return False
+        proto = (fmt.get("protocol") or "").lower()
+        ext = (fmt.get("ext") or "").lower()
+        u = (fmt.get("url") or "").lower()
+        if "m3u8" in proto or ext == "m3u8" or ".m3u8" in u:
+            return False
+        return proto in ("http", "https") or (proto == "" and u.startswith(("http://", "https://")))
+
+    # Prefer m4a (AAC inside MP4 container) for universal playback across iOS Safari, Android, and PC
+    candidates: list[dict[str, Any]] = []
+    a_m4a = _pick_best_audio_fmt(formats, prefer_m4a=True, allow_none_muxed=is_social)
+    if a_m4a:
+        candidates.append(a_m4a)
+    # Include direct progressive MP4/audio formats in case m4a wasn't direct HTTP (e.g. mobile/iOS)
+    for f in formats:
+        if f.get("url") and _has_audio(f, allow_none_muxed=is_social) and _is_direct_http(f):
+            ext = (f.get("ext") or "").lower()
+            if ext in ("m4a", "mp4", "mp3", "aac", "mov"):
+                candidates.append(f)
+
+    chosen = next((f for f in candidates if _is_direct_http(f) and (f.get("ext") or "").lower() in ("m4a", "mp4", "mp3", "aac")), None)
+    if not chosen:
+        chosen = next((f for f in candidates if _is_direct_http(f)), None)
+    if not chosen or not chosen.get("url"):
+        raise RuntimeError("No playable direct audio stream found for this link.")
+
+    ext = (chosen.get("ext") or "m4a").lower()
+    mime = "audio/mpeg" if ext == "mp3" else ("audio/mp4" if ext in ("m4a", "aac") else "video/mp4")
+    headers = dict(page_headers)
+    headers.update(chosen.get("http_headers") or {})
+    title_val = info.get("title") or "FluxDL Audio"
+    uploader_val = info.get("uploader") or info.get("channel") or detected.title()
+    thumbs = info.get("thumbnails") or []
+    thumb = info.get("thumbnail") or (thumbs[-1].get("url") if thumbs else "")
+    tags_list = [str(t) for t in (info.get("tags") or [])[:25] if t]
+
+    return {
+        "ok": True,
+        "platform": detected,
+        "url": canonical_url,
+        "stream_url": chosen["url"],
+        "mime_type": mime,
+        "headers": headers,
+        "title": title_val,
+        "uploader": uploader_val,
+        "thumbnail": thumb,
+        "detected_mood": classify_song_folder(title_val, tags=tags_list, uploader=uploader_val),
     }
 
 
@@ -745,6 +1272,62 @@ def ffmpeg_mux_mp4(video_path: Path, audio_path: Path | None, out_mp4: Path, vco
         raise RuntimeError(f"FFmpeg MP4 merge error: {(res.stderr or '')[:160]}")
 
 
+def _fetch_intro_outro_trim(video_id: str, duration_sec: float) -> tuple[float, float | None]:
+    """Query SponsorBlock public API for non-music intro/outro segments on music videos."""
+    if not video_id or len(video_id) != 11:
+        return 0.0, None
+    try:
+        resp = requests.get(
+            "https://sponsor.ajay.app/api/skipSegments",
+            params={"videoID": video_id, "categories": json.dumps(["music_offtopic", "intro", "outro"])},
+            timeout=2.4,
+        )
+        if resp.status_code != 200:
+            return 0.0, None
+        segs = resp.json()
+        if not isinstance(segs, list):
+            return 0.0, None
+        trim_start = 0.0
+        trim_end: float | None = None
+        for entry in segs:
+            seg = entry.get("segment") if isinstance(entry, dict) else None
+            if not isinstance(seg, list) or len(seg) < 2:
+                continue
+            s0, s1 = float(seg[0] or 0), float(seg[1] or 0)
+            if s0 <= 3.5 and s1 > trim_start and s1 < (duration_sec * 0.45 if duration_sec > 20 else 75.0):
+                trim_start = round(s1, 2)
+            elif duration_sec > 25 and s1 >= duration_sec - 4.0 and s0 > duration_sec * 0.55:
+                if trim_end is None or s0 < trim_end:
+                    trim_end = round(s0, 2)
+        if trim_end is not None and trim_end <= trim_start + 8.0:
+            trim_end = None
+        return trim_start, trim_end
+    except Exception:
+        return 0.0, None
+
+
+def _download_thumb_file(thumb_url: str, tmp_dir: Path) -> Path | None:
+    if not thumb_url or not thumb_url.startswith(("http://", "https://")):
+        return None
+    try:
+        resp = requests.get(
+            thumb_url,
+            headers={"User-Agent": "Mozilla/5.0", "Referer": ""},
+            timeout=6,
+            stream=True,
+        )
+        if resp.status_code >= 400:
+            return None
+        raw = resp.content[: 4 * 1024 * 1024]
+        if len(raw) < 256:
+            return None
+        out = tmp_dir / "cover_art.img"
+        out.write_bytes(raw)
+        return out
+    except Exception:
+        return None
+
+
 def ffmpeg_convert_mp3(
     audio_path: Path,
     out_mp3: Path,
@@ -752,31 +1335,64 @@ def ffmpeg_convert_mp3(
     title: str = "",
     artist: str = "",
     mood_folder: str = "",
+    thumbnail_url: str = "",
+    trim_intro: bool = False,
+    video_id: str = "",
+    duration_sec: float = 0.0,
 ) -> None:
     ff, _ = find_ffmpeg()
     if not ff:
         raise RuntimeError("ffmpeg binary not found — required to convert audio to MP3.")
 
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        ff, "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(audio_path),
-        "-vn",
-        "-c:a", "libmp3lame",
-        "-b:a", f"{kbps}k",
-        "-id3v2_version", "3",
-    ]
-    if title:
-        cmd.extend(["-metadata", f"title={title}"])
-    if artist:
-        cmd.extend(["-metadata", f"artist={artist}"])
-    if mood_folder:
-        cmd.extend(["-metadata", f"genre={mood_folder}", "-metadata", f"album=FluxDL · {mood_folder}"])
-    cmd.append(str(out_mp3))
+    trim_start = 0.0
+    trim_end: float | None = None
+    if trim_intro:
+        trim_start, trim_end = _fetch_intro_outro_trim(video_id, duration_sec)
 
-    res = subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
-    if res.returncode != 0:
-        err = res.stderr or ""
-        if "does not contain any stream" in err.lower() or "matches no streams" in err.lower():
+    cover_path = _download_thumb_file(thumbnail_url, out_mp3.parent)
+
+    def _build_cmd(use_cover: bool, use_trim: bool) -> list[str]:
+        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error"]
+        if use_trim and trim_start > 0.25:
+            cmd.extend(["-ss", str(trim_start)])
+        if use_trim and trim_end is not None and trim_end > trim_start + 5.0:
+            cmd.extend(["-to", str(trim_end)])
+        cmd.extend(["-i", str(audio_path)])
+        if use_cover and cover_path and cover_path.exists():
+            cmd.extend(["-i", str(cover_path), "-map", "0:a", "-map", "1:v", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic"])
+            cmd.extend(["-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"])
+        else:
+            cmd.append("-vn")
+        if use_trim:
+            cmd.extend(["-af", "silenceremove=start_periods=1:start_duration=0.35:start_threshold=-45dB"])
+        cmd.extend(["-c:a", "libmp3lame", "-b:a", f"{kbps}k", "-id3v2_version", "3"])
+        if title:
+            cmd.extend(["-metadata", f"title={title}"])
+        if artist:
+            cmd.extend(["-metadata", f"artist={artist}"])
+        if mood_folder:
+            cmd.extend(["-metadata", f"genre={mood_folder}", "-metadata", f"album=FluxDL · {mood_folder}"])
+        elif artist:
+            cmd.extend(["-metadata", f"album={artist}"])
+        cmd.append(str(out_mp3))
+        return cmd
+
+    try:
+        attempts = [
+            _build_cmd(bool(cover_path), bool(trim_intro)),
+            _build_cmd(False, bool(trim_intro)),
+            _build_cmd(False, False),
+        ]
+        last_err = ""
+        for cmd in attempts:
+            res = subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+            if res.returncode == 0 and out_mp3.exists() and out_mp3.stat().st_size > 1024:
+                return
+            last_err = res.stderr or ""
+        if "does not contain any stream" in last_err.lower() or "matches no streams" in last_err.lower():
             raise RuntimeError("This video has no audio track to extract as MP3.")
-        raise RuntimeError(f"FFmpeg MP3 conversion error: {err[:160]}")
+        raise RuntimeError(f"FFmpeg MP3 conversion error: {last_err[:160]}")
+    finally:
+        if cover_path:
+            cover_path.unlink(missing_ok=True)
